@@ -254,7 +254,7 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         TikTok: { status: "unlocked", region: "WW", mode: "native" },
         DisneyPlus: { status: "partial", region: "WW", mode: "dns" },
         Netflix: { status: "unlocked", region: "US", mode: "dns" },
-        Youtube: { status: "unlocked", region: "HK" },
+        Youtube: { status: "blocked", region: "CN" },
         AmazonPrimeVideo: { status: "unlocked", mode: "native" },
         Reddit: { status: "blocked" },
         ChatGPT: { status: "unsupported", region: "TW", mode: "dns" },
@@ -358,6 +358,9 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
           return [left, right];
         });
         const business = ip.querySelector('tbody .crystal-diagnostic-badge[data-tone="business"]');
+        const china = ip.querySelector('.crystal-unlock-list [data-region-restriction="CN"]');
+        const chinaFits = china?.textContent.trim() === '中国 CN' && china.dataset.tone === 'bad' &&
+          getComputedStyle(china).backgroundImage.includes('rgb(185, 22, 40)') && china.scrollWidth <= china.clientWidth + 1;
         const brokenTags = [...ip.querySelectorAll('.crystal-unlock-tags')].flatMap(group => {
           const badge = group.previousElementSibling.getBoundingClientRect();
           const chips = [...group.children];
@@ -372,9 +375,9 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         const unlockStart = unlocks[0];
         const unlockEnd = unlocks.findLast(rect => Math.abs(rect.top - unlockStart.top) < .5);
         const edgesAligned = Math.abs(riskStart.left - unlockStart.left) < .5 && Math.abs(riskEnd.right - unlockEnd.right) < .5;
-        return { labels, edgesAligned, brokenTags, yellow: business?.textContent==='企业' && getComputedStyle(business).backgroundImage.includes('255, 229, 133') };
+        return { labels, edgesAligned, brokenTags, chinaFits, yellow: business?.textContent==='企业' && getComputedStyle(business).backgroundImage.includes('255, 229, 133') };
       })()`);
-      failGate(diagnostics.yellow && diagnostics.edgesAligned && !diagnostics.brokenTags.length && diagnostics.labels.length === 3 &&
+      failGate(diagnostics.yellow && diagnostics.chinaFits && diagnostics.edgesAligned && !diagnostics.brokenTags.length && diagnostics.labels.length === 3 &&
         diagnostics.labels.every(([left, right]) => Math.abs(left - diagnostics.labels[0][0]) < 1 && Math.abs(right - diagnostics.labels[0][1]) < 1),
       `Crystal IP capability geometry or color at ${width}px in ${scheme}: ${JSON.stringify(diagnostics)}`);
     }

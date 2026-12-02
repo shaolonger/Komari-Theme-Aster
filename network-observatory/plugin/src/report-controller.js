@@ -39,6 +39,8 @@ function registerReportController(ctx, native) {
   const homeRoutes = require("./home-routes.js").homeRouteStore(ctx.storageDir, ctx.isMissingFile);
   const homeSpeeds = require("./home-speeds.js").homeSpeedStore(ctx.storageDir, ctx.isMissingFile);
   const homeDiagnostics = homeDiagnosticsStore(ctx.storageDir, ctx.isMissingFile);
+  const youtubeHistoryChecked = new Set();
+  let youtubeHistoryTimer = null;
   const speedHistoryChecked = new Set();
   const speedHistoryQueue = new Map();
   let speedHistoryTimer = null;
@@ -430,6 +432,33 @@ function registerReportController(ctx, native) {
       return false;
     }
   }
+  function findYoutubeEvidence(uuid, family, order, at) {
+    for (const { id } of store.roundsAt(uuid, "media-unlock", order)) {
+      const slot = store.get(uuid, id, false)?.slots.find(value =>
+        value.id === "media-unlock:" + family && value.completedAt === at);
+      if (slot?.metrics?.services?.Youtube?.status === "blocked") return slot.metrics.mediaEvidence;
+    }
+  }
+  function scheduleYoutubeHistory(s) {
+    const published = s.homeDiagnosticNodes?.["media-unlock"] || [];
+    if (youtubeHistoryTimer !== null || published.every(uuid => youtubeHistoryChecked.has(uuid))) return;
+    // Migrate the existing card projections outside the homepage request, from
+    // the same round and address family. No re-probe or raw result is needed.
+    youtubeHistoryTimer = later(() => {
+      youtubeHistoryTimer = null;
+      if (!storageAlive()) return;
+      void native.lock(() => {
+        const current = native.read();
+        const remaining = (current.homeDiagnosticNodes?.["media-unlock"] || []).filter(uuid => !youtubeHistoryChecked.has(uuid));
+        for (const uuid of remaining.slice(0, 2)) {
+          try { homeDiagnostics.recoverYoutube(uuid, findYoutubeEvidence); }
+          catch (error) { console.error("Aster YouTube snapshot recovery:", String(error.message || error)); }
+          youtubeHistoryChecked.add(uuid);
+        }
+        scheduleYoutubeHistory(current);
+      }).catch(error => console.error("Aster YouTube history recovery:", String(error.message || error)));
+    }, 250);
+  }
   function scheduleDispatch() {
     if (dispatchTimer !== null) return;
     dispatchTimer = later(() => {
@@ -648,6 +677,7 @@ function registerReportController(ctx, native) {
     if (ipCapabilityExpanded !== undefined) s.ipCapabilityExpanded = ipCapabilityExpanded;
     s.revision++;
     native.save(s);
+    scheduleYoutubeHistory(s);
     ctx.respond(res, 200, { revision: s.revision });
   });
   ctx.server.route("GET", BASE + "/public/routes", async (_req, res) => {
@@ -1097,6 +1127,7 @@ function registerReportController(ctx, native) {
     state(s);
     const now = Date.now();
     let changed = false;
+    scheduleYoutubeHistory(s);
     if (s.homeRouteProjectionVersion !== 3 && s.inventory.length) {
       rebuildHomeRoutes(s.inventory.map(n => n.uuid));
     }

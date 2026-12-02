@@ -53,6 +53,11 @@ function resetCycle(value, now = Date.now()) {
   return { day, elapsed, total, nextAt };
 }
 
+function youtubeRegion(row, evidence) {
+  const check = evidence?.Youtube?.regionRestriction;
+  return row?.status === "blocked" && !row.region && check?.status === "blocked" && check.region === "CN" ? "CN" : row?.region;
+}
+
 function homeDiagnosticsStore(root, isMissingFile) {
   const directory = path.join(root, "home-diagnostics");
   fs.mkdirSync(directory, { recursive: true });
@@ -83,12 +88,26 @@ function homeDiagnosticsStore(root, isMissingFile) {
       if (data.state !== "failed") {
         for (const [name, value] of Object.entries(data[field])) rows[name] = ip
           ? { usage: value.usage, company: value.company, score: value.score }
-          : { status: value.status, region: value.region, mode: value.mode };
+          : { status: value.status, region: name === "Youtube" ? youtubeRegion(value, data.mediaEvidence) : value.region, mode: value.mode };
       }
     } catch (_error) { return; }
     const risk = ip && data.state !== "failed"
       ? { riskScores: data.riskScores, ipMode: data.ipMode, dbIpScore: data.dbIpScore } : {};
     store.write({ ...all, [kind]: { ...families, [family]: { at, state: data.state, order, [field]: rows, ...risk } } });
+  }
+
+  function recoverYoutube(uuid, findEvidence) {
+    const store = file(uuid), all = store.read(), families = all["media-unlock"];
+    const updated = { ...families };
+    for (const [family, snapshot] of Object.entries(updated)) {
+      const row = snapshot.services?.Youtube;
+      if (row?.status !== "blocked" || row.region) continue;
+      const region = youtubeRegion(row, findEvidence(uuid, family, snapshot.order, snapshot.at));
+      if (region) updated[family] = { ...snapshot, services: { ...snapshot.services, Youtube: { ...row, region } } };
+    }
+    if (Object.keys(updated).some(family => updated[family] !== families[family])) {
+      store.write({ ...all, "media-unlock": updated });
+    }
   }
 
   function summary(settings, workers, visible, display) {
@@ -115,6 +134,6 @@ function homeDiagnosticsStore(root, isMissingFile) {
     }
     return nodes;
   }
-  return { observe, summary };
+  return { observe, recoverYoutube, summary };
 }
 module.exports = { DIAGNOSTICS, DIAGNOSTIC_TOOLS, SECTIONS, validateDiagnostics, resetCycle, homeDiagnosticsStore };

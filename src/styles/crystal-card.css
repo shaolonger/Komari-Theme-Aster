@@ -591,6 +591,7 @@ a.crystal-quality:hover { filter: brightness(.93); }
 }
 .crystal-diagnostic-badge[data-tone="good"] { background: linear-gradient(#2b890d, #247107); color: white; }
 .crystal-diagnostic-badge[data-tone="bad"] { background: linear-gradient(#d22335, #b91628); color: white; }
+.crystal-diagnostic-badge[data-region-restriction="CN"] { font-size: .88em; white-space: nowrap; }
 .crystal-diagnostic-badge[data-tone="warn"] { background: linear-gradient(#ad5b00, #8f4700); color: white; }
 .crystal-diagnostic-badge[data-tone="business"] { background: linear-gradient(#ffe585, #f2c737); color: #483300; }
 .crystal-unlock-tags {

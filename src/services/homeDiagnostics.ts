@@ -72,6 +72,11 @@ export const ipKinds: Record<IpKind, string> = {
 export const mediaStatuses = { unlocked: "解锁", blocked: "屏蔽", partial: "部分解锁", unsupported: "不支持" } as const;
 export const dbIpRisk = { "0": "低风险", "50": "中风险", "100": "高风险" } as const;
 
+export function isYoutubeChina(service: keyof typeof MEDIA_SERVICES, row?: z.infer<typeof mediaCheck>, fallback?: z.infer<typeof mediaCheck>) {
+  if (service !== "Youtube" || row?.status !== "blocked") return false;
+  return row.region === "CN" || (!row.region && fallback?.status === "blocked" && fallback.region === "CN");
+}
+
 export function riskValue(provider: RiskProvider, scores?: RiskScores, providers?: IpProviders) {
   return scores?.[provider] ?? (provider === "Scamalytics" ? undefined : providers?.[provider]?.score);
 }

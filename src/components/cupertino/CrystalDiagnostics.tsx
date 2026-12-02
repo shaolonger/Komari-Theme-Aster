@@ -2,7 +2,7 @@ import { memo, useId, useState, type ComponentProps } from "react";
 import { ChevronDown } from "lucide-react";
 import { NetworkSummary } from "@/components/aurora/AuroraNodeCard";
 import { useHomeRoutes } from "@/hooks/useHomeRoutes";
-import { IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, ipKinds, mediaStatuses, riskPresentation, riskValue, type HomeDiagnosticNode } from "@/services/homeDiagnostics";
+import { IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, ipKinds, isYoutubeChina, mediaStatuses, riskPresentation, riskValue, type HomeDiagnosticNode } from "@/services/homeDiagnostics";
 import { formatDisplayDateTime } from "@/utils/timeDisplay";
 
 const QUOTA_SEGMENTS = 35;
@@ -93,11 +93,14 @@ function MediaUnlock({ snapshot, family, timeZone }: {
         <ul className="crystal-unlock-list">
           {(Object.entries(MEDIA_SERVICES) as [keyof typeof MEDIA_SERVICES, string][]).map(([key, label]) => {
             const row = services[key];
+            const china = isYoutubeChina(key, row);
             const tone = row?.status === "unlocked" ? "good" : row?.status === "blocked" ? "bad" : row?.status === "partial" ? "warn" : "neutral";
             return <li key={key}>
               <strong title={key === "AmazonPrimeVideo" ? "Amazon Prime Video" : undefined}>{key === "AmazonPrimeVideo" ? "AmazonPV" : label}</strong>
-              <span className="crystal-diagnostic-badge" data-tone={tone}>{row ? mediaStatuses[row.status] : "暂无"}</span>
-              {(row?.region || row?.mode) && <span className="crystal-unlock-tags">
+              <span className="crystal-diagnostic-badge" data-tone={tone} data-region-restriction={china ? "CN" : undefined}>
+                {china ? "中国 CN" : row ? mediaStatuses[row.status] : "暂无"}
+              </span>
+              {!china && (row?.region || row?.mode) && <span className="crystal-unlock-tags">
                 {row.region && <span>{row.region}</span>}
                 {row.mode && <span data-mode={row.mode}>{row.mode === "native" ? "原生" : "DNS"}</span>}
               </span>}

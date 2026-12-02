@@ -158,8 +158,9 @@ test("homepage diagnostics schedule both address families and publish only selec
       const data = task.operation === "ip-quality"
         ? { kind: task.operation, state: "partial", providers: { IPinfo: { company: "hosting" } }, riskScores: { Scamalytics: "63", ipapi: "0.00%" },
             ipMode: task.options.family === "6" ? "lite" : "full", dbIpScore: "0" }
-        : { kind: task.operation, state: "partial", services: { Netflix: { status: "unlocked", region: "JP", mode: "dns" } },
+        : { kind: task.operation, state: "partial", services: { Netflix: { status: "unlocked", region: "JP", mode: "dns" }, Youtube: { status: "blocked" } },
             mediaEvidence: { Netflix: { ipQuality: { status: "unlocked", region: "JP", mode: "dns" }, regionRestriction: { status: "partial", region: "JP" } },
+              Youtube: { ipQuality: { status: "blocked" }, regionRestriction: { status: "blocked", region: "CN" } },
               ChatGPT: { regionRestriction: { status: "unknown" } } } };
       if (index === 0) assert.equal((await post("/result", { id: task.id, data: { ...data, providers: { IPinfo: { ip: "192.0.2.1" } } } })).status, 400);
       if (task.operation === "media-unlock") {
@@ -180,6 +181,7 @@ test("homepage diagnostics schedule both address families and publish only selec
     const revision = (await f.invoke("GET", v3 + "/catalog")).body.revision;
     assert.equal((await f.invoke("PUT", v3 + "/home-diagnostics", { section: "media-unlock", nodeUuids: [A], revision })).status, 200);
     assert.equal((await read())[A]["media-unlock"]["6"].services.Netflix.region, "JP");
+    assert.equal((await read())[A]["media-unlock"]["6"].services.Youtube.region, "CN");
     assert.equal((await read())[A]["media-unlock"]["6"].mediaEvidence, undefined);
     const media = (await f.invoke("GET", v3 + "/nodes/" + A + "/rounds?module=media-unlock")).body.rounds[0];
     const mediaRound = (await f.invoke("GET", v3 + "/nodes/" + A + "/rounds/" + media.id)).body;
@@ -212,6 +214,24 @@ test("homepage diagnostics schedule both address families and publish only selec
     assert.equal(scoped[0].suiteId, saved.body.suite.id);
     const detail = (await f.invoke("GET", `${v3}/nodes/${A}/rounds/${scoped[0].id}`)).body;
     assert.equal(detail.slots[0].metrics.riskScores.Scamalytics, "63");
+
+    // Simulate the prior homepage projection, whose archived report already
+    // records CN. A lookalike IPv4 snapshot must not borrow IPv6 evidence.
+    const projection = path.join(f.root, "home-diagnostics", A + ".json");
+    const legacy = JSON.parse(fs.readFileSync(projection, "utf8"));
+    delete legacy["media-unlock"]["6"].services.Youtube.region;
+    legacy["media-unlock"]["4"] = legacy["media-unlock"]["6"];
+    fs.writeFileSync(projection, JSON.stringify(legacy));
+    const restarted = await fixture(f.root, [A, B], undefined, [A]);
+    const readYoutube = async () => (await restarted.invoke("GET", v3 + "/public/routes", {}, false)).body.diagnostics[A]["media-unlock"];
+    let rebuilt;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      rebuilt = await readYoutube();
+      if (rebuilt["6"].services.Youtube.region === "CN") break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(rebuilt["6"].services.Youtube.region, "CN");
+    assert.equal(rebuilt["4"].services.Youtube.region, undefined);
   } finally { f.close(); }
 });
 test("card presentation preferences survive native controller restart and remain independent", async () => {

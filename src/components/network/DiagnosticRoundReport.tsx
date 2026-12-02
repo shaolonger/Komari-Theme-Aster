@@ -1,5 +1,5 @@
 import {
-  IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, dbIpScoreSchema, ipKinds, ipProvidersSchema,
+  IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, dbIpScoreSchema, ipKinds, ipProvidersSchema, isYoutubeChina,
   mediaEvidenceSchema, mediaServicesSchema, mediaStatuses, riskPresentation, riskScoresSchema, riskValue,
 } from "@/services/homeDiagnostics";
 import type { ReportRound } from "@/services/reportObservatory";
@@ -59,8 +59,10 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
             <tbody>{mediaNames.map(name => {
               const row = services?.[name];
               const observation = evidence?.[name];
+              const china = isYoutubeChina(name, row, observation?.regionRestriction);
               return <tr key={name}><th scope="row">{MEDIA_SERVICES[name]}</th>
-                <td>{row ? mediaStatuses[row.status] : observation ? "未能确认" : "暂无结果"}</td><td>{row?.region || "—"}</td>
+                <td>{china ? <NetworkBadge state="blocked">中国</NetworkBadge> : row ? mediaStatuses[row.status] : observation ? "未能确认" : "暂无结果"}</td>
+                <td>{china ? <span className="report-unlock-restricted-region">CN</span> : row?.region || "—"}</td>
                 <td>{modeLabel(row?.mode)}</td></tr>;
             })}</tbody>
           </table>
@@ -72,9 +74,10 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
               <thead><tr><th>服务</th><th>来源</th><th>状态</th><th>地区</th><th>方式</th></tr></thead>
               <tbody>{mediaNames.flatMap(name => (Object.keys(evidenceSources) as (keyof typeof evidenceSources)[]).map(source => {
                 const row = evidence[name]?.[source];
+                const china = isYoutubeChina(name, row);
                 return row ? <tr key={name + ":" + source}><th scope="row">{MEDIA_SERVICES[name]}</th>
-                  <td>{evidenceSources[source]}</td><td>{evidenceStatuses[row.status]}</td>
-                  <td>{row.region || "—"}</td><td>{modeLabel(row.mode)}</td></tr> : null;
+                  <td>{evidenceSources[source]}</td><td>{china ? <NetworkBadge state="blocked">中国</NetworkBadge> : evidenceStatuses[row.status]}</td>
+                  <td>{china ? <span className="report-unlock-restricted-region">CN</span> : row.region || "—"}</td><td>{modeLabel(row.mode)}</td></tr> : null;
               }))}</tbody>
             </table>
           </div>

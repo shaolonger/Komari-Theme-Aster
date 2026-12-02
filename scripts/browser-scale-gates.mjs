@@ -116,8 +116,11 @@ const reportRoundData = Object.fromEntries(reportCapabilities.modules.map(module
    const at = new Date().toISOString();
    const slots = ['4','6'].map(family=>({id:module+family,jobId:'job-'+family,target:'localhost',direction:'VPS 公网出口',source:{provider:'runner'},endpoint:null,options:{family},state:family==='4'?'ok':'failed',missingReason:''}));
    const streaming = {
-     services: { Netflix: {status:'unlocked',region:'US',mode:'dns'}, ChatGPT: {status:'unlocked',region:'US',mode:'native'} },
-     mediaEvidence: { ChatGPT: {ipQuality:{status:'unlocked',region:'US',mode:'native'},regionRestriction:{status:'unknown'}} },
+     services: { Netflix: {status:'unlocked',region:'US',mode:'dns'}, Youtube: {status:'blocked'}, Reddit: {status:'blocked'}, ChatGPT: {status:'unlocked',region:'US',mode:'native'} },
+     mediaEvidence: {
+       Youtube: {ipQuality:{status:'blocked'},regionRestriction:{status:'blocked',region:'CN'}},
+       ChatGPT: {ipQuality:{status:'unlocked',region:'US',mode:'native'},regionRestriction:{status:'unknown'}},
+     },
    };
    const quality = {providers:{IPinfo:{usage:'isp'},IP2Location:{company:'hosting'}},riskScores:{Scamalytics:'63'},dbIpScore:'0'};
    const measurements = slots.map(slot=>({id:slot.jobId,roundId:'round-'+module,slotId:slot.id,nodeUuid:'node-0',target:slot.target,direction:slot.direction,operation:module,pairId:'',executor:'node:node-0',source:slot.source,options:slot.options,startedAt:at,completedAt:at,
@@ -1544,6 +1547,13 @@ try {
   await cdp.value(`document.querySelector('.report-diagnostic-family summary').click()`);
   failGate(await cdp.value(`document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('ChatGPTRegionRestrictionCheck未能确认') &&
     document.querySelector('[aria-label="流媒体和 AI 解锁"]').textContent.includes('ChatGPT解锁US原生')`), 'Unlock evidence did not preserve the conflicting and selected observations');
+  failGate(await cdp.value(`(() => {
+    const report = document.querySelector('[aria-label="流媒体和 AI 解锁"]');
+    const badge = report.querySelector('.network-badge[data-state="blocked"]');
+    return badge?.textContent === '中国' && badge.closest('tr').textContent === 'YouTube中国CN—' &&
+      getComputedStyle(badge).backgroundColor === 'rgb(185, 22, 40)' && report.textContent.includes('Reddit屏蔽——') &&
+      document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('YouTubeRegionRestrictionCheck中国CN');
+  })()`), 'Historical YouTube China evidence did not render the red region result');
   activeFixture.reportSuites=undefined;
   await cdp.call('Page.reload');
   await waitUntil(cdp, `document.querySelectorAll('.report-main-tabs button').length>0 && document.querySelectorAll('.report-latency-card').length>0`,6000);

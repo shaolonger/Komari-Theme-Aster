@@ -208,6 +208,25 @@ class HomeDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result["mediaEvidence"]["Reddit"]["ipQuality"]["status"], "failed")
         self.assertEqual(native.media_result({}, "ChatGPT: No", [])["state"], "failed")
 
+    def test_youtube_china_preserves_region_and_blocked_status(self):
+        colored_cn = "\x1b31mCN\x1b32m"
+        primary = {"Youtube": {"Status": "China", "Region": colored_cn}}
+        blocked_cn = {"status": "blocked", "region": "CN"}
+        rows, evidence = native.media_rows("", primary)
+        self.assertEqual(rows["Youtube"], blocked_cn)
+        self.assertEqual(evidence["Youtube"]["ipQuality"], blocked_cn)
+
+        output = "YouTube Premium: No (Region: CN)\n"
+        for status, region, expected in (
+            ("NoPrem.", "", blocked_cn),
+            ("No", "HK", {"status": "blocked", "region": "HK"}),
+            ("Yes", "HK", {"status": "unlocked", "region": "HK"}),
+        ):
+            rows, _ = native.media_rows(output, {"Youtube": {"Status": status, "Region": region}})
+            self.assertEqual(rows["Youtube"], expected)
+        rows, _ = native.media_rows("", {"Youtube": {"Status": "NoPrem."}})
+        self.assertEqual(rows["Youtube"], {"status": "blocked"})
+
     def test_lite_partial_and_abuseipdb_placeholder(self):
         result = native.ip_result({"Head": {"Mode": "lite"}, "Score": {"DBIP": 0},
                                    "Type": {"Usage": {"IPinfo": "ISP", "AbuseIPDB": "Other"}}}, "")

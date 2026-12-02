@@ -894,7 +894,9 @@ def media_observation(status, region="", mode=""):
     row = {"status": status}
     if status in ("failed", "unknown"):
         return row
-    region = diagnostic_text(region).strip(" []").upper()
+    # IPQuality removes brackets while serializing regions, including the
+    # opening bracket of ANSI color codes on the YouTube China result.
+    region = re.sub(r"\x1b[0-9;]+m", "", diagnostic_text(region)).strip(" []").upper()
     if re.fullmatch(r"[A-Z]{2}", region):
         row["region"] = region
     mode = {"native": "native", "dns": "dns", "viadns": "dns", "原生": "native"}.get(diagnostic_text(mode).lower())
@@ -928,6 +930,9 @@ def media_rows(output, primary):
         for row in sources.values():
             if row["status"] not in ("failed", "unknown"):
                 result[key] = row
+                if (key == "Youtube" and row["status"] == "blocked" and "region" not in row and
+                        sources.get("regionRestriction") == {"status": "blocked", "region": "CN"}):
+                    result[key] = {**row, "region": "CN"}
                 break
     return result, evidence
 

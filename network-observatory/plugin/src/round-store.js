@@ -541,6 +541,12 @@ function roundStore(root, isMissingFile, clock = () => Date.now()) {
       retention: FULL_MODULES.includes(module) ? { detailDays: null, summaryDays: null } : { detailDays: 7, summaryDays: 90 },
     };
   }
+  function roundsAt(node, module, time) {
+    if (!Number.isSafeInteger(time) || time < 0 || time > 8640000000000000) return [];
+    const plannedAt = new Date(time).toISOString();
+    const index = path.join(nodeDir(node), "indexes", moduleName(module), plannedAt.slice(0, 10) + ".json");
+    return read(index, []).filter(row => row.plannedAt === plannedAt);
+  }
   function finalizeDeletedFull(node, id) {
     const tomb = deletedRoundDir(node, id);
     const round = read(path.join(tomb, "manifest.json"), null);
@@ -718,6 +724,7 @@ function roundStore(root, isMissingFile, clock = () => Date.now()) {
     acceptLateFull,
     updateFullReportUrl,
     list,
+    roundsAt,
     rebuild,
     deleteFullRound,
     cleanup,
