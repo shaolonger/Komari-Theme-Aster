@@ -116,13 +116,15 @@ const reportRoundData = Object.fromEntries(reportCapabilities.modules.map(module
    const at = new Date().toISOString();
    const slots = ['4','6'].map(family=>({id:module+family,jobId:'job-'+family,target:'localhost',direction:'VPS 公网出口',source:{provider:'runner'},endpoint:null,options:{family},state:family==='4'?'ok':'failed',missingReason:''}));
    const streaming = {
-     services: { Netflix: {status:'unlocked',region:'US',mode:'dns'}, Youtube: {status:'blocked'}, Reddit: {status:'blocked'}, ChatGPT: {status:'unlocked',region:'US',mode:'native'} },
+     services: { Netflix: {status:'unlocked',region:'US',mode:'dns'}, Youtube: {status:'blocked'}, Reddit: {status:'blocked'}, ChatGPT: {status:'unlocked',region:'US',mode:'native'},
+       Claude:{status:'reachable'}, Gemini:{status:'region',region:'US'}, MetaAI:{status:'blocked'}, Spotify:{status:'unlocked',region:'HK',mode:'dns'}, InstagramAudio:{status:'blocked'} },
      mediaEvidence: {
+       Gemini: {service:{status:'unknown'},regionRestriction:{status:'region',region:'US'}},
        Youtube: {ipQuality:{status:'blocked'},regionRestriction:{status:'blocked',region:'CN'}},
        ChatGPT: {ipQuality:{status:'unlocked',region:'US',mode:'native'},regionRestriction:{status:'unknown'}},
      },
    };
-   const quality = {providers:{IPinfo:{usage:'isp'},IP2Location:{company:'hosting'}},riskScores:{Scamalytics:'63'},dbIpScore:'0'};
+   const quality = {ipMode:'full',ipLocation:{registered:'GB',used:'HK'},providers:{IPinfo:{usage:'isp'},IP2Location:{company:'hosting'}},riskScores:{Scamalytics:'63'},dbIpScore:'0'};
    const measurements = slots.map(slot=>({id:slot.jobId,roundId:'round-'+module,slotId:slot.id,nodeUuid:'node-0',target:slot.target,direction:slot.direction,operation:module,pairId:'',executor:'node:node-0',source:slot.source,options:slot.options,startedAt:at,completedAt:at,
      data:{kind:module,state:slot.state,...(slot.state==='failed'?{diagnostic:'该地址族没有返回可识别的检测结果'}:module==='ip-quality'?quality:streaming)}}));
    return [module,{schema:3,id:'round-'+module,nodeUuid:'node-0',module,suiteId:'suite-fixture',plannedAt:at,startedAt:at,completedAt:at,state:'partial',counts:{expected:2,completed:2,ok:1,partial:0,failed:1,missing:0,cancelled:0},detailAvailable:true,parameters:{...config,family:'auto'},catalogVersion:reportCatalogVersion,slots,measurements}];
@@ -1538,6 +1540,7 @@ try {
   await cdp.value(`[...document.querySelectorAll('.report-main-tabs button')].find(button=>button.textContent==='公网出口周检').click()`);
   await waitUntil(cdp, `document.querySelector('.report-diagnostic-family table')!==null`, 3000);
   failGate(await cdp.value(`document.querySelector('.report-diagnostic-results').textContent.includes('63高风险') &&
+    document.querySelector('.report-diagnostic-results').textContent.includes('广播IP · 注册地 GB · 使用地 HK') &&
     document.querySelector('table[aria-label="风险评分"]').textContent.includes('DB-IP0低风险') &&
     document.querySelector('.report-diagnostic-results').textContent.includes('IPv6') &&
     document.querySelector('.report-diagnostic-results').textContent.includes('没有返回可识别') &&
@@ -1550,6 +1553,8 @@ try {
   failGate(await cdp.value(`(() => {
     const report = document.querySelector('[aria-label="流媒体和 AI 解锁"]');
     const badge = report.querySelector('.network-badge[data-state="blocked"]');
+    if(!['Claude可访问','Gemini仅地区US','Meta AI屏蔽','Spotify解锁HKDNS','IGAudio屏蔽'].every(s=>report.textContent.includes(s)) ||
+       !document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('Gemini服务直接检测未能确认')) return false;
     return badge?.textContent === '中国' && badge.closest('tr').textContent === 'YouTube中国CN—' &&
       getComputedStyle(badge).backgroundColor === 'rgb(185, 22, 40)' && report.textContent.includes('Reddit屏蔽——') &&
       document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('YouTubeRegionRestrictionCheck中国CN');

@@ -244,12 +244,12 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   setFixture({ crystalLowMeters: true, homeDiagnostics: {
     "node-0": {
       "traffic-reset": { day: 16, elapsed: 5, total: 30, nextAt: Date.now() + 25 * 86400000 },
-      "ip-quality": { "4": { at, state: "ok", providers: {
+      "ip-quality": { "4": { at, state: "ok", ipMode: "full", ipLocation: { used:"US", registered:"US" }, providers: {
         IPinfo: { usage: "isp", company: "isp" }, ipregistry: { usage: "isp", company: "isp" },
         ipapi: { usage: "isp", company: "business" }, IP2Location: { usage: "hosting", company: "hosting", score: "3" },
         AbuseIPDB: { usage: "isp" },
       }, riskScores: { Scamalytics: "63", ipapi: "0.00%", AbuseIPDB: "0" } },
-        "6": { at, state: "partial", ipMode: "lite", dbIpScore: "0", providers: { IPinfo: { usage: "isp" }, ipapi: { score: "3.52%" } } } },
+        "6": { at, state: "partial", ipMode: "lite", ipLocation: { used:"HK" }, dbIpScore: "0", providers: { IPinfo: { usage: "isp" }, ipapi: { score: "3.52%" } } } },
       "media-unlock": { "4": { at, state: "partial", services: {
         TikTok: { status: "unlocked", region: "WW", mode: "native" },
         DisneyPlus: { status: "partial", region: "WW", mode: "dns" },
@@ -258,9 +258,12 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         AmazonPrimeVideo: { status: "unlocked", mode: "native" },
         Reddit: { status: "blocked" },
         ChatGPT: { status: "unsupported", region: "TW", mode: "dns" },
+        Claude: { status: "reachable" }, Gemini: { status: "unlocked", region: "US", mode:"native" },
+        MetaAI: { status: "blocked" }, Spotify: { status: "unlocked", region: "US", mode: "dns" },
+        InstagramAudio: { status: "region", region: "HK" },
       } } },
     },
-    "node-1": { "ip-quality": { "4": { at, state: "ok", providers: { IPinfo: { company: "isp" } } } } },
+    "node-1": { "ip-quality": { "4": { at, state: "ok", ipLocation: { used:"HK", registered:"GB" }, providers: { IPinfo: { company: "isp" } } } } },
   } });
   await cdp.call("Page.reload");
   const reset = `${card} [aria-label="流量周期"]`, ip = `${card} [aria-label="IP能力"]`, unlock = `${ip} [aria-label="解锁"]`;
@@ -277,6 +280,10 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
       reset.compareDocumentPosition(ip) & Node.DOCUMENT_POSITION_FOLLOWING &&
       ip.contains(unlock) && ip.querySelector('h3').textContent==='IP能力' && !unlock.querySelector('h4') &&
       !ip.querySelector('.crystal-diagnostic-header svg') && ip.querySelectorAll('.crystal-family-tabs').length===1 &&
+      ip.querySelector('.crystal-ip-type').textContent === '原生IP' &&
+      document.querySelector(${JSON.stringify(otherIp)}).querySelector('.crystal-ip-type').textContent === '广播IP' &&
+      unlock.textContent.includes('Claude可访问') && unlock.textContent.includes('Meta AI屏蔽') &&
+      unlock.textContent.includes('Spotify解锁USDNS') && unlock.textContent.includes('IGAudio仅地区HK') &&
       ip.textContent.includes('机房') && ip.querySelector('table tbody').rows.length === 2 &&
       ip.querySelector('.crystal-risk').textContent.includes('Scamalytics63高风险') &&
       ip.querySelector('.crystal-risk li:last-child').textContent.includes('0低风险') &&
@@ -288,6 +295,11 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   failGate(await cdp.value(`document.querySelector(${JSON.stringify(ip)}).textContent.includes('IPQuality Lite · DB-IP 0 · 低风险')`),
     "Crystal did not show the measured DB-IP score in Lite mode");
   await waitUntil(cdp, `document.querySelector(${JSON.stringify(unlock)}).textContent.includes('暂无 IPv6 解锁结果')`, 3000);
+  failGate(await cdp.value(`(() => {
+    const header = document.querySelector(${JSON.stringify(ip)}).querySelector('header');
+    return header.querySelector('.crystal-ip-type').textContent==='未知' &&
+      [...header.querySelectorAll('.crystal-ip-country b')].map(el=>el.textContent).join('/')==='—/HK';
+  })()`), "Crystal IP identity crossed address families");
   failGate(await cdp.value(`(() => {
     const button = document.querySelector(${JSON.stringify(toggle)});
     const panel = document.querySelector(${JSON.stringify(ip)});
@@ -372,17 +384,24 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         const riskStart = ip.querySelector('.crystal-risk-heading').getBoundingClientRect();
         const riskEnd = ip.querySelector('.crystal-risk-list li:last-child').getBoundingClientRect();
         const unlocks = [...ip.querySelectorAll('.crystal-unlock-list li')].map(el => el.getBoundingClientRect());
+        const head = [...ip.querySelector('header').children].map(el => el.getBoundingClientRect());
+        const columns = [...ip.querySelectorAll('thead tr > *')].map(el => el.getBoundingClientRect());
+        const same = (a,b) => Math.abs(a - b) < 1;
+        const aligned = unlocks.length === 12 && head.length===5 && head.every((r,i) =>
+          same(r.left,columns[i].left) && same(r.right,columns[i===4 ? 5 : i].right) &&
+          same(r.y+r.height/2,head[0].y+head[0].height/2)) &&
+          unlocks.every((r,i)=>same(r.left,columns[i%6].left) && same(r.right,columns[i%6].right)
+            && same(r.top,unlocks[i<6?0:6].top)) && unlocks[6].top > unlocks[0].bottom &&
+          [...ip.querySelectorAll('header > *, .crystal-unlock-list li > *')].every(el => el.scrollWidth <= el.clientWidth+1);
         const unlockStart = unlocks[0];
         const unlockEnd = unlocks.findLast(rect => Math.abs(rect.top - unlockStart.top) < .5);
         const edgesAligned = Math.abs(riskStart.left - unlockStart.left) < .5 && Math.abs(riskEnd.right - unlockEnd.right) < .5;
-        return { labels, edgesAligned, brokenTags, chinaFits, yellow: business?.textContent==='企业' && getComputedStyle(business).backgroundImage.includes('255, 229, 133') };
+        return { labels, aligned, edgesAligned, brokenTags, chinaFits, yellow: business?.textContent==='企业' && getComputedStyle(business).backgroundImage.includes('255, 229, 133') };
       })()`);
-      failGate(diagnostics.yellow && diagnostics.chinaFits && diagnostics.edgesAligned && !diagnostics.brokenTags.length && diagnostics.labels.length === 3 &&
+      failGate(diagnostics.aligned && diagnostics.yellow && diagnostics.chinaFits && diagnostics.edgesAligned && !diagnostics.brokenTags.length && diagnostics.labels.length === 3 &&
         diagnostics.labels.every(([left, right]) => Math.abs(left - diagnostics.labels[0][0]) < 1 && Math.abs(right - diagnostics.labels[0][1]) < 1),
       `Crystal IP capability geometry or color at ${width}px in ${scheme}: ${JSON.stringify(diagnostics)}`);
     }
-    failGate(await cdp.value(`new Set([...document.querySelectorAll(${JSON.stringify(`${unlock} li`)})].map(cell => cell.offsetTop)).size === 1`),
-      `Crystal did not align seven unlock services in one row at 390px in ${scheme}`);
     if (process.env.BROWSER_CRYSTAL_SCREENSHOT_BASE) {
       await click(`${ip} button:first-child`);
       await cdp.value(`document.querySelector(${JSON.stringify(ip)}).scrollIntoView({block:'center'})`);

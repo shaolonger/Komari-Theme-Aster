@@ -7,21 +7,27 @@ const DIAGNOSTIC_TOOLS = ["bash", "curl", "jq", "python3", "bc", "dig"];
 const SECTIONS = ["traffic-reset", ...DIAGNOSTICS];
 const PROVIDERS = ["IPinfo", "ipregistry", "ipapi", "IP2Location", "AbuseIPDB"];
 const RISK_PROVIDERS = ["IP2Location", "Scamalytics", "ipapi", "AbuseIPDB"];
-const SERVICES = ["TikTok", "DisneyPlus", "Netflix", "Youtube", "AmazonPrimeVideo", "Reddit", "ChatGPT"];
+const DIRECT_SERVICES = ["Claude", "Gemini", "MetaAI", "Spotify", "InstagramAudio"];
+const SERVICES = ["TikTok", "DisneyPlus", "Netflix", "Youtube", "AmazonPrimeVideo", "Reddit", "ChatGPT", ...DIRECT_SERVICES];
 const TYPES = ["isp", "line-isp", "hosting", "business", "education", "government", "banking",
   "organization", "military", "library", "cdn", "mobile-isp", "web-spider", "reserved", "other"];
 const STATUSES = ["unlocked", "blocked", "partial", "unsupported"];
 const object = value => value && typeof value === "object" && !Array.isArray(value);
 const score = value => typeof value === "string" && /^\d{1,3}(?:\.\d{1,4})?%?$/.test(value);
 const region = value => typeof value === "string" && /^[A-Z]{2}$/.test(value);
-const mediaRow = (row, evidence = false) => object(row) &&
-  (STATUSES.includes(row.status) || (evidence && ["failed", "unknown"].includes(row.status))) &&
+const mediaRow = (row, name, evidence = false) => object(row) &&
+  (STATUSES.includes(row.status) || (name === "Claude" && row.status === "reachable") ||
+    (DIRECT_SERVICES.includes(name) && row.status === "region" && region(row.region) && row.mode === undefined) ||
+    (evidence && ["failed", "unknown"].includes(row.status))) &&
   Object.entries(row).every(([field, item]) => field === "status" || (field === "region" ? region(item)
     : field === "mode" && ["native", "dns"].includes(item)));
 
 function validateDiagnostics(data, kind) {
   if (!DIAGNOSTICS.includes(kind)) return;
   const ip = kind === "ip-quality", rows = data[ip ? "providers" : "services"];
+  if (data.ipLocation !== undefined && (!ip || !object(data.ipLocation) || !Object.keys(data.ipLocation).length ||
+      Object.entries(data.ipLocation).some(([field, value]) => !["used", "registered"].includes(field) || !region(value))))
+    throw new Error("IP 地区格式无效");
   if (data.riskScores !== undefined && (!ip || !object(data.riskScores) ||
       Object.entries(data.riskScores).some(([name, value]) => !RISK_PROVIDERS.includes(name) || !score(value))))
     throw new Error("风险评分格式无效");
@@ -31,15 +37,16 @@ function validateDiagnostics(data, kind) {
   if (data.mediaEvidence !== undefined && (ip || !object(data.mediaEvidence) ||
       Object.entries(data.mediaEvidence).some(([name, checks]) => !SERVICES.includes(name) || !object(checks) ||
         !Object.keys(checks).length || Object.entries(checks).some(([source, row]) =>
-          !["ipQuality", "regionRestriction"].includes(source) || !mediaRow(row, true)))))
+          !(["ipQuality", "regionRestriction"].includes(source) || (source === "service" && DIRECT_SERVICES.includes(name))) ||
+          !mediaRow(row, name, true)))))
     throw new Error("解锁判定依据格式无效");
   if (rows === undefined && data.state === "failed") return;
   const keys = ip ? PROVIDERS : SERVICES;
-  if (!object(rows) || (!Object.keys(rows).length && (!ip || (!Object.keys(data.riskScores || {}).length && data.dbIpScore === undefined))) || Object.entries(rows).some(([key, value]) =>
+  if (!object(rows) || (!Object.keys(rows).length && (!ip || (!Object.keys(data.riskScores || {}).length && data.dbIpScore === undefined && !data.ipLocation))) || Object.entries(rows).some(([key, value]) =>
     !keys.includes(key) || !object(value) || (ip
       ? !Object.keys(value).length || Object.entries(value).some(([field, item]) =>
         field === "score" ? !score(item) : !["usage", "company"].includes(field) || !TYPES.includes(item))
-      : !mediaRow(value)))) {
+      : !mediaRow(value, key)))) {
     throw new Error("主页检测结果格式无效");
   }
 }
@@ -92,7 +99,8 @@ function homeDiagnosticsStore(root, isMissingFile) {
       }
     } catch (_error) { return; }
     const risk = ip && data.state !== "failed"
-      ? { riskScores: data.riskScores, ipMode: data.ipMode, dbIpScore: data.dbIpScore } : {};
+      ? { riskScores: data.riskScores, ipMode: data.ipMode, dbIpScore: data.dbIpScore,
+          ipLocation: data.ipLocation && { used: data.ipLocation.used, registered: data.ipLocation.registered } } : {};
     store.write({ ...all, [kind]: { ...families, [family]: { at, state: data.state, order, [field]: rows, ...risk } } });
   }
 

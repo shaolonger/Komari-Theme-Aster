@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { dbIpScoreSchema, diagnosticModules, ipProvidersSchema, mediaEvidenceSchema, mediaServicesSchema, riskScoresSchema, type DiagnosticSection } from "./homeDiagnostics";
+import { dbIpScoreSchema, diagnosticModules, ipLocationSchema, ipProvidersSchema, mediaEvidenceSchema, mediaServicesSchema, riskScoresSchema, type DiagnosticSection } from "./homeDiagnostics";
 
 export const reportModules = [
   "routes",
@@ -215,6 +215,7 @@ const measurementDataSchema = z
     providers: ipProvidersSchema.optional().catch(undefined),
     riskScores: riskScoresSchema.optional().catch(undefined),
     ipMode: z.enum(["full", "lite"]).optional(),
+    ipLocation: ipLocationSchema.optional().catch(undefined),
     dbIpScore: dbIpScoreSchema.optional().catch(undefined),
     services: mediaServicesSchema.optional().catch(undefined),
     mediaEvidence: mediaEvidenceSchema.optional().catch(undefined),
