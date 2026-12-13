@@ -258,9 +258,10 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         AmazonPrimeVideo: { status: "unlocked", mode: "native" },
         Reddit: { status: "blocked" },
         ChatGPT: { status: "unsupported", region: "TW", mode: "dns" },
-        Claude: { status: "reachable" }, Gemini: { status: "unlocked", region: "US", mode:"native" },
-        MetaAI: { status: "blocked" }, Spotify: { status: "unlocked", region: "US", mode: "dns" },
-        InstagramAudio: { status: "region", region: "HK" },
+        Claude: { status: "challenge", region: "US" }, Gemini: { status: "unlocked", region: "US", mode:"native" },
+        Meta: { status: "unlocked", region: "JP", mode: "native" }, MetaAI: { status: "challenge" },
+        Spotify: { status: "unlocked", region: "US", mode: "dns" },
+        InstagramAudio: { status: "unlocked", region: "JP", mode: "native" },
       } } },
     },
     "node-1": { "ip-quality": { "4": { at, state: "ok", ipLocation: { used:"HK", registered:"GB" }, providers: { IPinfo: { company: "isp" } } } } },
@@ -282,14 +283,18 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
       !ip.querySelector('.crystal-diagnostic-header svg') && ip.querySelectorAll('.crystal-family-tabs').length===1 &&
       ip.querySelector('.crystal-ip-type').textContent === '原生IP' &&
       document.querySelector(${JSON.stringify(otherIp)}).querySelector('.crystal-ip-type').textContent === '广播IP' &&
-      unlock.textContent.includes('Claude可访问') && unlock.textContent.includes('Meta AI屏蔽') &&
-      unlock.textContent.includes('Spotify解锁USDNS') && unlock.textContent.includes('IGAudio仅地区HK') &&
+      unlock.textContent.includes('Claude需验证US') && unlock.textContent.includes('Meta解锁JP原生') &&
+      unlock.textContent.includes('Spotify解锁USDNS') && unlock.textContent.includes('IGAudio解锁JP原生') &&
       ip.textContent.includes('机房') && ip.querySelector('table tbody').rows.length === 2 &&
       ip.querySelector('.crystal-risk').textContent.includes('Scamalytics63高风险') &&
       ip.querySelector('.crystal-risk li:last-child').textContent.includes('0低风险') &&
       unlock.textContent.includes('屏蔽') && unlock.textContent.includes('DNS') &&
       !document.querySelector('.crystal-card[data-node="node-2"] .crystal-diagnostic, .crystal-card[data-node="node-2"] .crystal-ip-toggle');
   })()`), "Crystal homepage lost a per-node reset, IP or unlock observation");
+  await click(`${unlock} .crystal-meta-switch`);
+  await waitUntil(cdp, `document.querySelector(${JSON.stringify(unlock)}).textContent.includes('Meta AI需验证')`, 3000);
+  await click(`${unlock} .crystal-meta-switch`);
+  await waitUntil(cdp, `document.querySelector(${JSON.stringify(unlock)}).textContent.includes('Meta解锁JP原生')`, 3000);
   await click(`${ip} button:nth-child(2)`);
   await waitUntil(cdp, `document.querySelector(${JSON.stringify(ip)}).textContent.includes('3.52%')`, 3000);
   failGate(await cdp.value(`document.querySelector(${JSON.stringify(ip)}).textContent.includes('IPQuality Lite · DB-IP 0 · 低风险')`),
@@ -359,9 +364,12 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         return panel.scrollWidth <= panel.clientWidth + 1;
       }))()`), `Crystal homepage diagnostics overflow at ${width}px in ${scheme}`);
       failGate(await cdp.value(`[...document.querySelectorAll(${JSON.stringify(`${unlock} li strong`)})].every(label => {
-        const range = new Range(); range.selectNodeContents(label);
+        const control = label.querySelector('.crystal-meta-switch');
+        const range = new Range(); range.selectNodeContents(control?.firstChild || label);
         const text = range.getBoundingClientRect(), cell = label.closest('li').getBoundingClientRect();
-        return range.getClientRects().length === 1 && text.left >= cell.left && text.right <= cell.right;
+        const icon = control?.querySelector('svg')?.getBoundingClientRect();
+        return range.getClientRects().length === 1 && text.left >= cell.left && text.right <= cell.right &&
+          (!control || (icon && icon.left >= text.right - 1 && icon.right <= cell.right && control.scrollWidth <= control.clientWidth + 1));
       })`), `Crystal split or clipped an unlock service at ${width}px in ${scheme}`);
       const diagnostics = await cdp.value(`(() => {
         const ip = document.querySelector(${JSON.stringify(ip)});

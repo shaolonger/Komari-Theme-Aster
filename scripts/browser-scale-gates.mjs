@@ -117,8 +117,11 @@ const reportRoundData = Object.fromEntries(reportCapabilities.modules.map(module
    const slots = ['4','6'].map(family=>({id:module+family,jobId:'job-'+family,target:'localhost',direction:'VPS 公网出口',source:{provider:'runner'},endpoint:null,options:{family},state:family==='4'?'ok':'failed',missingReason:''}));
    const streaming = {
      services: { Netflix: {status:'unlocked',region:'US',mode:'dns'}, Youtube: {status:'blocked'}, Reddit: {status:'blocked'}, ChatGPT: {status:'unlocked',region:'US',mode:'native'},
-       Claude:{status:'reachable'}, Gemini:{status:'region',region:'US'}, MetaAI:{status:'blocked'}, Spotify:{status:'unlocked',region:'HK',mode:'dns'}, InstagramAudio:{status:'blocked'} },
+       Claude:{status:'challenge',region:'US'}, Gemini:{status:'region',region:'US'}, Meta:{status:'unlocked',region:'JP',mode:'native'},
+       MetaAI:{status:'denied'}, Spotify:{status:'unlocked',region:'HK',mode:'dns'}, InstagramAudio:{status:'unlocked',region:'JP',mode:'native'} },
      mediaEvidence: {
+       Meta:{mihomoQuality:{status:'unlocked',region:'JP',mode:'native'}},
+       MetaAI:{service:{status:'denied'}}, Claude:{service:{status:'challenge',region:'US'}},
        Gemini: {service:{status:'unknown'},regionRestriction:{status:'region',region:'US'}},
        Youtube: {ipQuality:{status:'blocked'},regionRestriction:{status:'blocked',region:'CN'}},
        ChatGPT: {ipQuality:{status:'unlocked',region:'US',mode:'native'},regionRestriction:{status:'unknown'}},
@@ -1553,7 +1556,8 @@ try {
   failGate(await cdp.value(`(() => {
     const report = document.querySelector('[aria-label="流媒体和 AI 解锁"]');
     const badge = report.querySelector('.network-badge[data-state="blocked"]');
-    if(!['Claude可访问','Gemini仅地区US','Meta AI屏蔽','Spotify解锁HKDNS','IGAudio屏蔽'].every(s=>report.textContent.includes(s)) ||
+    if(!['Claude需验证US','Gemini仅地区US','Meta解锁JP原生','Meta AI请求被拒','Spotify解锁HKDNS','IGAudio解锁JP原生'].every(s=>report.textContent.includes(s)) ||
+       !document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('MetamihomoQ/IPQuality解锁JP原生') ||
        !document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('Gemini服务直接检测未能确认')) return false;
     return badge?.textContent === '中国' && badge.closest('tr').textContent === 'YouTube中国CN—' &&
       getComputedStyle(badge).backgroundColor === 'rgb(185, 22, 40)' && report.textContent.includes('Reddit屏蔽——') &&

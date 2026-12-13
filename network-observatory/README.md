@@ -1,6 +1,6 @@
 # Aster 网络观测
 
-主题 **1.45.0** / 插件 **1.25.0** / 探测器 **1.16.0**。支持 Komari ≥1.4.3，独立探测器通过出站 HTTPS 领取任务，不需要 Web SSH 或 Agent 远程执行权限。
+主题 **1.45.1** / 插件 **1.25.1** / 探测器 **1.16.1**。支持 Komari ≥1.4.3，独立探测器通过出站 HTTPS 领取任务，不需要 Web SSH 或 Agent 远程执行权限。
 
 所有配置统一在 **Aster 工作室 → 网络观测**：
 
@@ -24,26 +24,27 @@
 「主页流量重置」与「主页IP能力」可以按 VPS 勾选和全选可见节点。关闭总开关会保留已选节点。旧 IP 质量和解锁的发布范围会继续生效，首次保存「主页IP能力」后统一应用。「默认展开首页卡片的IP能力」控制晶透卡片的初始状态，访客仍可逐张切换。卡片共用一个 IPv4／IPv6 开关，两项检测仍分别由各自方案生成和归档。首页通过已有的线路摘要请求读取结果。
 
 - **流量重置**由 VPS 探测器读取正在运行的 Komari Agent 的 `--month-rotate`，支持官方脚本安装的 `/opt/komari/agent`。探测器按 VPS 本地日期及 Komari 短月顺延规则计算周期，通过现有心跳上报。修复进程识别需要将 VPS 探测器升级到 **1.15.3**。参数无法读取或未启用月重置时，卡片显示「暂无重置周期」。
-- **IP 和解锁**在「检测方案」添加「IP质量检测」「流媒体和AI解锁检测」，选择目标 VPS 与地址族，然后立即运行或设定运行时间。探测器以普通用户运行经过摘要校验的固定版本 [IPQuality](https://github.com/xykt/IPQuality/tree/8643bcd0a0b7b42ed53030f794d63ce72067ca77) 和 [RegionRestrictionCheck](https://github.com/1-stream/RegionRestrictionCheck/tree/ef841d0a2910a44a6ca565e3a03de0f2282d83b3)。解锁优先采用同地址族的 IPQuality 结论，由 RegionRestrictionCheck 的全球和 AI 分组补充。轮次报告可展开两套脚本的判定。IP 质量对关键数据库缺测短暂重试一次，报告会注明 Lite 模式、所缺字段及可用的 DB-IP 评分。仅将所选结构化摘要用于卡片。
+- **IP 和解锁**在「检测方案」中选择「IP质量检测」「流媒体和AI解锁检测」、目标 VPS 与地址族，立即执行或定时运行。IP 质量使用固定版本 [xykt/IPQuality](https://github.com/xykt/IPQuality/tree/8643bcd0a0b7b42ed53030f794d63ce72067ca77)。媒体检测使用固定版本 [mihomoQ/IPQuality](https://github.com/mihomoQ/IPQuality/tree/127c3220f557fd741a2260b4573c4c196a85da25)，由 [RegionRestrictionCheck](https://github.com/1-stream/RegionRestrictionCheck/tree/ef841d0a2910a44a6ca565e3a03de0f2282d83b3) 和独立 AI 检测补充。探测器在执行前校验脚本的 SHA-256。两个模块按轮次分别导出，排查解锁结果请使用 Aster-media-unlock 开头的 JSON。
 - 两个检测方案需要 VPS 能出站访问 GitHub 和相应检测服务，并可使用 Bash、curl、jq、Python 3、bc 和 dig。节点版一键安装与升级会补装依赖。已允许自动更新的 **1.15.4** VPS 探测器也会在下一次本机维护时通过现有系统软件源补齐缺项。工具到位后，探测器随心跳上报检测能力。
 
 #### 晶透六列布局与新增检测
 
-更新主题 **1.45.0**、网络观测插件 **1.25.0** 和 VPS 探测器 **1.16.0** 后，重新运行已有的 IP 质量与解锁方案即可。旧报告保留原始结果。探测器按 IPv4 和 IPv6 分别检测，首页不直接访问外部服务。
+更新主题 **1.45.1**、网络观测插件 **1.25.1** 和 VPS 探测器 **1.16.1** 后，重新运行已有的 IP 质量与解锁方案即可。旧报告保留原始结果。探测器按 IPv4 和 IPv6 分别检测，首页不直接访问外部服务。
 
 晶透亮色与暗色的「IP能力」标题行显示 IP 类型、注册地和使用地。按 IPQuality 的分类规则，MaxMind 的注册地与使用地一致时显示「原生IP」，不一致时显示「广播IP」。这只是地区对比，不能证明路由或 IP 所有权。IPinfo Lite 只提供使用地时，类型显示「未知」。
 
-在原有七项服务之外，探测器参考 [IPQuality 的音乐检测](https://github.com/mihomoQ/IPQuality/blob/main/ip.sh#L1800-L2014) 和 [RegionRestrictionCheck 的 AI 检测](https://github.com/lmc999/RegionRestrictionCheck/blob/main/check.sh#L4040-L4102)，增加五项独立检测。可在 VPS 详情的「查看各来源的判定依据」核对结果。
+解锁模块直接调用 [mihomoQ/IPQuality 的十项媒体检测](https://github.com/mihomoQ/IPQuality/blob/127c3220f557fd741a2260b4573c4c196a85da25/ip.sh#L1337-L2104)。探测器独立检查 Claude、Gemini 和 Meta AI。可在 VPS 详情的「查看各来源的判定依据」核对每项结果。
 
 | 服务 | 公开检测依据 |
 | --- | --- |
-| Claude | 明确的地区限制页或跳转。正常登录入口标记「可访问」，未验证账号或对话 |
+| Meta | 参考脚本检查 Facebook、Meta 官网和 WhatsApp。点击卡片中的 Meta 标题可切换查看同一轮的 Meta AI 结果 |
+| Meta AI | 单独检查 www.meta.ai 的应用加载或地区限制标记，详情页与 Meta 分行展示 |
+| Claude | 识别地区限制、正常登录入口和浏览器验证页。地区取自同地址族的 claude.ai 边缘响应，无法证明账号可登录或对话 |
 | Gemini | 网页功能开关和服务地区 |
-| Meta AI | Meta AI 网页应用的加载标记或地区限制标记 |
-| Spotify | 注册接口返回的市场开放状态和地区，不代表订阅或播放权限 |
-| IGAudio | Instagram 公开样本的音乐静音标记，结果可能因曲目而异 |
+| Spotify | 注册接口的市场开放状态和地区，不能证明订阅或播放权限 |
+| IGAudio | Instagram 公开样本的音乐静音标记，结果可能因曲目而异。只有地区而没有音乐证据时显示「仅地区」 |
 
-仅取得国家或地区代码时显示「仅地区」。验证页、超时、限流或证据不足时，卡片显示「未知」。原生和 DNS 标签来自连接地址和 DNS 观测，无法判断时留空。新检测不会把登录信息、响应正文或精确坐标写入报告。
+「需验证」表示遇到浏览器验证页，「请求被拒」表示收到无法归因为地区限制的 HTTP 403。二者都无法确认解锁。旧探测器的未知结果不会自动补填。升级后需重新运行解锁模块。
 
 **全面报告历史（1.20.0）**：主题和插件增加逐目标历史摘要读取与网络趋势图。原始明细和摘要仍受保留期限制；无需升级探测器或重置凭证。
 

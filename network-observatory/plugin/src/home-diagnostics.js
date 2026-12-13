@@ -8,7 +8,9 @@ const SECTIONS = ["traffic-reset", ...DIAGNOSTICS];
 const PROVIDERS = ["IPinfo", "ipregistry", "ipapi", "IP2Location", "AbuseIPDB"];
 const RISK_PROVIDERS = ["IP2Location", "Scamalytics", "ipapi", "AbuseIPDB"];
 const DIRECT_SERVICES = ["Claude", "Gemini", "MetaAI", "Spotify", "InstagramAudio"];
-const SERVICES = ["TikTok", "DisneyPlus", "Netflix", "Youtube", "AmazonPrimeVideo", "Reddit", "ChatGPT", ...DIRECT_SERVICES];
+const SCRIPT_SERVICES = ["TikTok", "DisneyPlus", "Netflix", "Youtube", "AmazonPrimeVideo", "Reddit", "ChatGPT",
+  "Meta", "InstagramAudio", "Spotify"];
+const SERVICES = [...new Set([...SCRIPT_SERVICES, ...DIRECT_SERVICES])];
 const TYPES = ["isp", "line-isp", "hosting", "business", "education", "government", "banking",
   "organization", "military", "library", "cdn", "mobile-isp", "web-spider", "reserved", "other"];
 const STATUSES = ["unlocked", "blocked", "partial", "unsupported"];
@@ -17,7 +19,8 @@ const score = value => typeof value === "string" && /^\d{1,3}(?:\.\d{1,4})?%?$/.
 const region = value => typeof value === "string" && /^[A-Z]{2}$/.test(value);
 const mediaRow = (row, name, evidence = false) => object(row) &&
   (STATUSES.includes(row.status) || (name === "Claude" && row.status === "reachable") ||
-    (DIRECT_SERVICES.includes(name) && row.status === "region" && region(row.region) && row.mode === undefined) ||
+    (["Claude", "MetaAI"].includes(name) && ["challenge", "denied"].includes(row.status) && row.mode === undefined) ||
+    ((DIRECT_SERVICES.includes(name) || name === "Meta") && row.status === "region" && region(row.region) && row.mode === undefined) ||
     (evidence && ["failed", "unknown"].includes(row.status))) &&
   Object.entries(row).every(([field, item]) => field === "status" || (field === "region" ? region(item)
     : field === "mode" && ["native", "dns"].includes(item)));
@@ -37,7 +40,8 @@ function validateDiagnostics(data, kind) {
   if (data.mediaEvidence !== undefined && (ip || !object(data.mediaEvidence) ||
       Object.entries(data.mediaEvidence).some(([name, checks]) => !SERVICES.includes(name) || !object(checks) ||
         !Object.keys(checks).length || Object.entries(checks).some(([source, row]) =>
-          !(["ipQuality", "regionRestriction"].includes(source) || (source === "service" && DIRECT_SERVICES.includes(name))) ||
+          !(["ipQuality", "regionRestriction"].includes(source) || (source === "service" && DIRECT_SERVICES.includes(name)) ||
+            (source === "mihomoQuality" && SCRIPT_SERVICES.includes(name))) ||
           !mediaRow(row, name, true)))))
     throw new Error("解锁判定依据格式无效");
   if (rows === undefined && data.state === "failed") return;

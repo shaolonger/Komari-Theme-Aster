@@ -1,5 +1,6 @@
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,12 @@ get_opts "$@"
 show_ad
 [[ $IPV4work -ne 0 ]]&&check_IP "$IPV4" 4
 '''
+
+def mihomo_fixture():
+    functions = ["\nfunction " + fn + "(){ :; }" for group in native.MEDIA_GROUPS.values() for fn, _ in group.values()]
+    return ("#!/bin/bash\n" + "".join(functions) +
+            "\ngenerate_random_user_agent\nadapt_locale\ncheck_connectivity\ncheck_mail\ncheck_dnsbl\n").encode()
+
 
 class HomeDiagnosticsTests(unittest.TestCase):
     def test_official_agent_executable_and_custom_systemd_install(self):
@@ -139,7 +146,7 @@ class HomeDiagnosticsTests(unittest.TestCase):
             seen.append(args)
             if args[0] == "curl":
                 path = Path(args[args.index("-o") + 1])
-                path.write_bytes(region_payload if path.name == "region.sh" else IP_ENTRY_FIXTURE)
+                path.write_bytes({"region.sh": region_payload, "mihomo-ip.sh": mihomo_fixture(), "ip.sh": IP_ENTRY_FIXTURE}[path.name])
                 return 0, "", ""
             self.assertEqual(kwargs["input_text"], "")
             self.assertEqual(Path(args[1]).parent, Path(kwargs["cwd"]))
@@ -151,30 +158,37 @@ class HomeDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn("RunScript", script)
                 return 124, "\x1b[32mNetflix: Yes (Region: US)\x1b[0m\nYouTube Premium: Yes\nChatGPT: No\n" \
                     "Amazon Prime Video: Unsupported\nTikTok: IPv6 Not Support\nDisney+: Yes (Region: US)", ""
-            self.assertEqual(args[2:6], ["-6", "-n", "-p", "-E"])
             script = Path(args[1]).read_text()
             self.assertNotIn("check_dnsbl", script)
-            if len(seen) == 2:
-                self.assertNotIn("OpenAITest $2", script)
-                self.assertIn("aster_provider_json", script)
-                self.assertIn("for timeout in 10 5", script)
-                self.assertIn('local tmpcurlarg="-$1 $CurlARG"', script)
-                self.assertIn("db_dbip $2", script)
-                self.assertIn("maxmind[regcountrycode]", script)
-                self.assertNotIn("ipinfo[regcountrycode]", script)
-            else:
-                self.assertNotIn("db_maxmind $2", script)
-                self.assertIn('command curl -q "-$aster_media_family"', script)
+            if args[1].endswith("mihomo-ip.sh"):
+                self.assertEqual(args[2], "6")
+                self.assertNotIn("check_mail", script)
+                self.assertIn('MediaUnlockTest_InstagramAudio "$aster_family"', script)
+                self.assertIn('MediaUnlockTest_Meta "$aster_family"', script)
+                if args[3] == "social":
+                    return 0, "Meta\tYes\t[JP]\tNative\nInstagramAudio\tYes\t[JP]\tNative\nSpotify\tYes\t[JP]\tViaDNS\n", ""
+                self.assertEqual(args[3], "media")
+                return 0, "".join("\t".join([key, item["Status"], item.get("Region", ""), item.get("Type", "")]) + "\n"
+                                   for key, item in report["Media"].items()), ""
+            self.assertEqual(args[2:6], ["-6", "-n", "-p", "-E"])
+            self.assertNotIn("OpenAITest $2", script)
+            self.assertIn("aster_provider_json", script)
+            self.assertIn("for timeout in 10 5", script)
+            self.assertIn('local tmpcurlarg="-$1 $CurlARG"', script)
+            self.assertIn("db_dbip $2", script)
+            self.assertIn("maxmind[regcountrycode]", script)
+            self.assertNotIn("ipinfo[regcountrycode]", script)
             Path(args[-1]).write_text(json.dumps(report))
             return 1, "", ""
 
         with patch.object(native, "home_diagnostics_supported", return_value=True), patch.object(native, "execute", side_effect=execute), \
                 patch.object(native, "probe_service", return_value={"status": "failed"}) as probes, \
+                patch.object(native, "MIHOMO_SCRIPT", (native.MIHOMO_SCRIPT[0], hashlib.sha256(mihomo_fixture()).hexdigest())), \
                 patch.object(native, "MEDIA_SCRIPT", (native.MEDIA_SCRIPT[0], region_digest)), \
                 patch.object(native, "IP_SCRIPT", (native.IP_SCRIPT[0], ip_digest)):
             ip = native.measure({"operation": "ip-quality", "options": {"family": "6"}})
             unlock = native.measure({"operation": "media-unlock", "options": {"family": "6"}})
-        self.assertEqual(len(seen), 6)
+        self.assertEqual(len(seen), 7)
         self.assertCountEqual([(call.args[0], call.args[1]) for call in probes.call_args_list],
                               [(name, "6") for name in native.DIRECT_SERVICES])
         self.assertEqual(ip["ipLocation"], {"used": "US", "registered": "GB"})
@@ -184,6 +198,9 @@ class HomeDiagnosticsTests(unittest.TestCase):
         self.assertEqual(ip["riskScores"], {"IP2Location": "3", "Scamalytics": "63", "ipapi": "3.52%", "AbuseIPDB": "0"})
         self.assertNotIn("192.0.2.13", json.dumps(ip))
         self.assertEqual(unlock["services"], {
+            "Meta": {"status": "unlocked", "mode": "native", "region": "JP"},
+            "InstagramAudio": {"status": "unlocked", "mode": "native", "region": "JP"},
+            "Spotify": {"status": "unlocked", "mode": "dns", "region": "JP"},
             "TikTok": {"status": "unsupported"},
             "DisneyPlus": {"status": "unlocked", "region": "US"},
             "Netflix": {"status": "unlocked", "mode": "dns", "region": "US"},
@@ -193,7 +210,7 @@ class HomeDiagnosticsTests(unittest.TestCase):
             "Reddit": {"status": "blocked"},
         })
         self.assertEqual(unlock["mediaEvidence"]["ChatGPT"]["regionRestriction"], {"status": "unknown"})
-        self.assertEqual(unlock["mediaEvidence"]["TikTok"]["ipQuality"], {"status": "failed"})
+        self.assertEqual(unlock["mediaEvidence"]["TikTok"]["mihomoQuality"], {"status": "failed"})
         self.assertEqual(unlock["state"], "partial")
         self.assertIn("两套脚本判定不同", unlock["diagnostic"])
         self.assertIn("缺少地区或方式：DisneyPlus", unlock["diagnostic"])
@@ -211,8 +228,10 @@ class HomeDiagnosticsTests(unittest.TestCase):
     def test_ai_service_evidence(self):
         signal = native.service_signal
         for name in native.DIRECT_SERVICES:
+            ai = name in ("Claude", "MetaAI")
             for http, page, expected in ((0, "", "failed"), (429, "", "failed"), (500, "", "failed"),
-                                         (403, "Forbidden", "unknown"), (200, "<title>Just a moment</title>", "unknown"),
+                                         (403, "Forbidden", "denied" if ai else "unknown"),
+                                         (200, "<title>Just a moment</title>", "challenge" if ai else "unknown"),
                                          (200, "", "unknown"), (451, "", "blocked")):
                 with self.subTest(name=name, http=http):
                     self.assertEqual(signal(name, http, page), {"status": expected})
@@ -230,26 +249,54 @@ class HomeDiagnosticsTests(unittest.TestCase):
                          {"status": "blocked", "region": "HK"})
         self.assertEqual(signal("Gemini", 200, ',2,1,200,"DEU"'), {"status": "region", "region": "DE"})
 
-    def test_music_requires_service_specific_evidence(self):
-        for fields, expected in (({"country": "US", "is_country_launched": True}, "unlocked"),
-                                 ({"country": "cn", "is_country_launched": True}, "blocked"),
-                                 ({"is_country_launched": False}, "blocked"), ({"status": 120}, "blocked"),
-                                 ({"status": 320}, "blocked"), ({"country": "SG"}, "region"),
-                                 ({"country": "ZZ", "is_country_launched": True}, "unknown")):
-            self.assertEqual(native.service_signal("Spotify", 200, json.dumps(fields))["status"], expected)
-        page = '"PolarisSiteData",[],{"country_code":"JP"}'
-        self.assertEqual(native.service_signal("InstagramAudio", 200, page + '{"should_mute_audio":false}'),
-                         {"status": "region", "region": "JP"})
-        for muted, status in ((True, "blocked"), (False, "unlocked")):
-            payload = json.dumps({"music_consumption_info": {"should_mute_audio": muted}})
+    def test_social_evidence_never_fills_in_unrelated_ai_or_music_permissions(self):
+        report = {"Media": {"Meta": {"Status": r"\033[42m Yes \033[0m", "Region": "[JP]", "Type": "Native"},
+                            "InstagramAudio": {"Status": "Failed", "Region": "[US]"},
+                            "Spotify": {"Status": "Block", "Region": "[CN]"},
+                            "TikTok": {"Status": "v4Only"}, "Reddit": {"Status": "Limited"}}}
+        results = native.media_result(report, "", [], {"MetaAI": {"status": "challenge"}})
+        rows = results["services"]
+        self.assertEqual(rows["Meta"], {"status": "unlocked", "region": "JP", "mode": "native"})
+        self.assertEqual(rows["MetaAI"], {"status": "challenge"})
+        self.assertEqual(rows["InstagramAudio"], {"status": "region", "region": "US"})
+        self.assertEqual(results["mediaEvidence"]["InstagramAudio"]["mihomoQuality"]["status"], "failed")
+        self.assertIn("静音标记", results["diagnostic"])
+        self.assertEqual(rows["Spotify"], {"status": "blocked", "region": "CN"})
+        self.assertEqual(rows["TikTok"]["status"], "unsupported")
+        self.assertEqual(rows["Reddit"]["status"], "partial")
+
+    def test_claude_trace_is_not_proof_of_unlock_and_never_crosses_families(self):
+        for family, expected in (("4", {"status": "challenge", "region": "US"}), ("6", {"status": "challenge"})):
             with patch.object(native, "service_request", side_effect=[
-                    (200, page, "", "8.8.8.8"), (200, page, "", "8.8.8.8"),
-                    (200, page + '"LSD",[],{"token":"test"}', "", "8.8.8.8"), (200, "{}", "", "8.8.8.8"),
-                    (200, payload, "", "8.8.8.8")]) as request:
-                row, _ = native.instagram_audio("4", {}, None)
-                self.assertEqual(request.call_args.args[:2], ("https://www.instagram.com/api/graphql", "4"))
-                self.assertFalse(request.call_args.kwargs["jar"].exists())
-                self.assertEqual(row, {"status": status, "region": "JP"})
+                    (403, "<title>Just a moment...</title>", "", "8.8.8.8"),
+                    (200, "h=claude.ai\nip=192.0.2.1\nloc=US\n", "", "8.8.8.8")]) as request:
+                row = native.probe_service("Claude", family, {}, None, None)
+                self.assertEqual(request.call_args.args[:2], ("https://claude.ai/cdn-cgi/trace", family))
+                self.assertEqual(row, expected)
+        self.assertEqual(native.service_signal("MetaAI", 403, "executeChallenge()"), {"status": "challenge"})
+
+    def test_pinned_social_shell_handles_unsupported_tls_without_retrying_an_http_error(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = Path(root) / "mihomo-ip.sh"
+            script.write_bytes(mihomo_fixture())
+            self.assertTrue(native.select_mihomo_checks(script))
+            code = script.read_text().split('case "$2" in')[0]
+            mock = r"""
+function command() {
+  echo "$*"
+  if [[ "$*" == *--tlsv1.3* ]]; then return "$rc_test"; fi
+}
+rc_test=4
+curl --tlsv1.3 https://example.invalid
+rc_test=22
+curl --tlsv1.3 https://example.invalid
+"""
+            run = subprocess.run(["bash", "-s", "--", "6"], text=True, input=code + mock,
+                                 capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 22)
+            self.assertEqual(len(run.stdout.splitlines()), 3)
+            self.assertEqual(run.stdout.count("--tlsv1.2"), 1)
+            self.assertEqual(run.stdout.count("-6 --proto =https"), 3)
 
     def test_service_network_family_and_mode(self):
         def execute(args, **kwargs):
@@ -258,22 +305,22 @@ class HomeDiagnosticsTests(unittest.TestCase):
                 return 0, "status: NXDOMAIN", ""
             self.assertEqual(args[:3], ["curl", "-q", "-6"])
             self.assertNotIn("-L", args)
-            Path(args[args.index("-o") + 1]).write_text('{"country":"DE","is_country_launched":true}')
+            Path(args[args.index("-o") + 1]).write_text('KadabraRootContainer "ipCountry":"DE"')
             return 0, "200\n\n" + peer, ""
         with tempfile.TemporaryDirectory() as root, patch.object(native, "execute", side_effect=execute):
             peer = "2001:4860:4860::8888"
-            self.assertEqual(native.probe_service("Spotify", "6", {}, root, None),
+            self.assertEqual(native.probe_service("MetaAI", "6", {}, root, None),
                              {"status": "unlocked", "region": "DE", "mode": "native"})
             peer = "8.8.8.8"
-            self.assertEqual(native.probe_service("Spotify", "6", {}, root, None), {"status": "failed"})
+            self.assertEqual(native.probe_service("MetaAI", "6", {}, root, None), {"status": "failed"})
         with patch.object(native, "execute", side_effect=OSError()):
-            self.assertIsNone(native.service_mode("Spotify", "4", "8.8.8.8", {}))
+            self.assertIsNone(native.service_mode("MetaAI", "4", "8.8.8.8", {}))
 
     def test_region_hint_never_implies_unlock_or_overrides_service(self):
-        direct = {"Claude": {"status": "unknown"}, "Gemini": {"status": "failed"},
-                  "Spotify": {"status": "blocked", "region": "CN"}}
-        result = native.media_result({}, "Claude: No\nGoogle Gemini Location: USA\nSpotify Region: HK", [], direct)
-        self.assertEqual(result["services"], {"Gemini": {"status": "region", "region": "US"}, "Spotify": direct["Spotify"]})
+        direct = {"Claude": {"status": "unknown"}, "Gemini": {"status": "failed"}}
+        report = {"Media": {"Spotify": {"Status": "Block", "Region": "CN"}}}
+        result = native.media_result(report, "Claude: No\nGoogle Gemini Location: USA\nSpotify Region: HK", [], direct)
+        self.assertEqual(result["services"], {"Gemini": {"status": "region", "region": "US"}, "Spotify": {"status": "blocked", "region": "CN"}})
         self.assertEqual(result["mediaEvidence"]["Gemini"]["service"]["status"], "failed")
         self.assertIn("地区不一致", result["diagnostic"])
         self.assertEqual(result["state"], "partial")
@@ -292,7 +339,7 @@ class HomeDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result["services"]["TikTok"], {"status": "partial"})
         self.assertEqual(result["services"]["Youtube"], {"status": "blocked"})
         self.assertNotIn("Reddit", result["services"])
-        self.assertEqual(result["mediaEvidence"]["Reddit"]["ipQuality"]["status"], "failed")
+        self.assertEqual(result["mediaEvidence"]["Reddit"]["mihomoQuality"]["status"], "failed")
         self.assertEqual(native.media_result({}, "ChatGPT: No", [])["state"], "failed")
 
     def test_youtube_china_preserves_region_and_blocked_status(self):
@@ -301,7 +348,7 @@ class HomeDiagnosticsTests(unittest.TestCase):
         blocked_cn = {"status": "blocked", "region": "CN"}
         rows, evidence = native.media_rows("", primary)
         self.assertEqual(rows["Youtube"], blocked_cn)
-        self.assertEqual(evidence["Youtube"]["ipQuality"], blocked_cn)
+        self.assertEqual(evidence["Youtube"]["mihomoQuality"], blocked_cn)
 
         output = "YouTube Premium: No (Region: CN)\n"
         for status, region, expected in (
@@ -333,3 +380,28 @@ class HomeDiagnosticsTests(unittest.TestCase):
             result = native.home_diagnostics("ip-quality", "4")
         run.assert_called_once()
         self.assertEqual(result["state"], "failed")
+
+        with tempfile.TemporaryDirectory() as root, patch.object(native, "execute", side_effect=execute) as run:
+            report, issue = native.run_mihomo_checks(Path(root), "4", {})
+        run.assert_called_once()
+        self.assertEqual(report, {})
+        self.assertIn("校验失败", issue)
+
+    def test_slow_media_group_preserves_valid_results_and_cannot_replace_social_rows(self):
+        def execute(args, **_kwargs):
+            if args[0] == "curl":
+                Path(args[args.index("-o") + 1]).write_bytes(mihomo_fixture())
+                return 0, "", ""
+            if args[-1] == "media":
+                return 124, "Netflix\tYes\t[US]\tViaDNS\nMeta\tBlock\t\t\nDisneyPlus\t", ""
+            return 0, "Meta\tYes\t[JP]\tNative\nInstagramAudio\tYes\t[JP]\tNative\nSpotify\tYes\t[JP]\tNative\n", ""
+
+        with tempfile.TemporaryDirectory() as root, patch.object(native, "execute", side_effect=execute), \
+                patch.object(native, "MIHOMO_SCRIPT", (native.MIHOMO_SCRIPT[0], hashlib.sha256(mihomo_fixture()).hexdigest())):
+            report, issue = native.run_mihomo_checks(Path(root), "4", {})
+        self.assertIn("media 超时", issue)
+        self.assertNotIn("social", issue)
+        rows, _ = native.media_rows("", report["Media"])
+        self.assertEqual(rows["Netflix"], {"status": "unlocked", "region": "US", "mode": "dns"})
+        self.assertEqual(rows["Meta"], {"status": "unlocked", "region": "JP", "mode": "native"})
+        self.assertNotIn("DisneyPlus", rows)

@@ -15,14 +15,16 @@ export const MEDIA_SERVICES = {
   ChatGPT: "ChatGPT",
   Claude: "Claude",
   Gemini: "Gemini",
+  Meta: "Meta",
   MetaAI: "Meta AI",
   Spotify: "Spotify",
   InstagramAudio: "IGAudio",
 } as const;
 type MediaName = keyof typeof MEDIA_SERVICES;
 export const mediaDescriptions: Partial<Record<MediaName, string>> = {
-  Claude: "Claude 网页入口可访问性，未验证登录或对话",
+  Claude: "Claude 网页入口。地区来自 claude.ai，需验证时无法确认登录或对话权限",
   Gemini: "Gemini 网页功能标记与服务地区",
+  Meta: "mihomoQ/IPQuality 的 Meta 社交服务检测，依据 Facebook、Meta 官网和 WhatsApp",
   MetaAI: "Meta AI 网页应用与地区限制标记",
   Spotify: "Spotify 注册服务的市场开放状态，不代表全部曲库权限",
   InstagramAudio: "Instagram 公开样本的音乐静音状态，版权可能因曲目而异",
@@ -46,12 +48,13 @@ const mediaFields = {
   region: country.optional(),
   mode: z.enum(["native", "dns"]).optional(),
 };
-const mediaStates = ["unlocked", "blocked", "partial", "unsupported", "region", "reachable"] as const;
+const mediaStates = ["unlocked", "blocked", "partial", "unsupported", "region", "reachable", "challenge", "denied"] as const;
 const mediaNames = z.enum(Object.keys(MEDIA_SERVICES) as [MediaName, ...MediaName[]]);
 const mediaRow = z.object({ ...mediaFields, status: z.enum(mediaStates) });
 export const dbIpScoreSchema = z.enum(["0", "50", "100"]);
 const mediaCheck = z.object({ ...mediaFields, status: z.enum([...mediaStates, "failed", "unknown"]) });
 export const mediaEvidenceSchema = z.record(mediaNames, z.object({
+  mihomoQuality: mediaCheck.optional(),
   ipQuality: mediaCheck.optional(),
   regionRestriction: mediaCheck.optional(),
   service: mediaCheck.optional(),
@@ -90,7 +93,7 @@ export const ipKinds: Record<IpKind, string> = {
   "mobile-isp": "移动网络", "web-spider": "网络爬虫", reserved: "保留", other: "其他",
 };
 export const mediaStatuses = { unlocked: "解锁", blocked: "屏蔽", partial: "部分解锁", unsupported: "不支持",
-  region: "仅地区", reachable: "可访问" } as const;
+  region: "仅地区", reachable: "可访问", challenge: "需验证", denied: "请求被拒" } as const;
 export const dbIpRisk = { "0": "低风险", "50": "中风险", "100": "高风险" } as const;
 
 export function isYoutubeChina(service: keyof typeof MEDIA_SERVICES, row?: z.infer<typeof mediaCheck>, fallback?: z.infer<typeof mediaCheck>) {

@@ -609,6 +609,19 @@ a.crystal-quality:hover { filter: brightness(.93); }
   font-size: clamp(7px, 2.35cqi, 19px);
   white-space: nowrap;
 }
+.crystal-meta-switch {
+  display: inline-flex;
+  gap: .18em;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  width: 100%;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.crystal-meta-switch svg { width: 1em; height: 1em; color: var(--crystal-blue); }
 .crystal-diagnostic-badge {
   display: block;
   padding: .3em .1em;

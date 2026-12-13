@@ -8,7 +8,7 @@ import { reportLabels } from "./reportMetrics";
 import { formatNetworkTime } from "./shared";
 
 const evidenceStatuses = { ...mediaStatuses, failed: "检测失败", unknown: "未能确认" };
-const evidenceSources = { service: "服务直接检测", ipQuality: "IPQuality", regionRestriction: "RegionRestrictionCheck" } as const;
+const evidenceSources = { mihomoQuality: "mihomoQ/IPQuality", service: "服务直接检测", ipQuality: "IPQuality", regionRestriction: "RegionRestrictionCheck" } as const;
 const mediaNames = Object.keys(MEDIA_SERVICES) as (keyof typeof MEDIA_SERVICES)[];
 const modeLabel = (mode?: string) => mode === "native" ? "原生" : mode === "dns" ? "DNS" : "—";
 
@@ -61,6 +61,7 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
             <tbody>{mediaNames.map(name => {
               const row = services?.[name];
               const observation = evidence?.[name];
+              if (name === "Meta" && !row && !observation) return null;
               const china = isYoutubeChina(name, row, observation?.regionRestriction);
               return <tr key={name}><th scope="row" title={mediaDescriptions[name]}>{MEDIA_SERVICES[name]}</th>
                 <td>{china ? <NetworkBadge state="blocked">中国</NetworkBadge> : row ? mediaStatuses[row.status] : observation ? "未能确认" : "暂无结果"}</td>
@@ -72,7 +73,8 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
         {evidence && <details>
           <summary>查看各来源的判定依据</summary>
           {Object.values(evidence).some(item => item?.service) && <p className="report-caption">
-            可访问仅表示网页入口可达。仅地区表示尚未确认解锁。Spotify 检查注册市场，IGAudio 检查公开样本的音乐是否静音。
+            Meta 检查社交服务，Meta AI 单独检查。Claude 的地区来自服务入口。需验证、请求被拒或仅地区时无法确认解锁。
+            可访问仅表示网页入口可达。Spotify 检查注册市场，IGAudio 检查公开样本的音乐是否静音。
           </p>}
           <div className="report-table-scroll">
             <table aria-label="解锁判定依据">
