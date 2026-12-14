@@ -7,7 +7,15 @@ const DIAGNOSTIC_TOOLS = ["bash", "curl", "jq", "python3", "bc", "dig"];
 const SECTIONS = ["traffic-reset", ...DIAGNOSTICS];
 const PROVIDERS = ["IPinfo", "ipregistry", "ipapi", "IP2Location", "AbuseIPDB"];
 const RISK_PROVIDERS = ["IP2Location", "Scamalytics", "ipapi", "AbuseIPDB"];
-const DIRECT_SERVICES = ["Claude", "Gemini", "MetaAI", "Spotify", "InstagramAudio"];
+const AI_SERVICES = ["Claude", "Gemini", "MetaAI"];
+const DIRECT_SERVICES = [...AI_SERVICES, "Spotify", "InstagramAudio"];
+const WEB_RULES = ["network", "timeout", "oversize", "dns-error", "family", "rate-limit", "server-error",
+  "http-451", "cf-header", "unexpected-http", "challenge-title", "forbidden", "no-signal"];
+const SERVICE_RULES = {
+  Claude: ["geo-redirect", "geo-page", "claude-login"],
+  Gemini: ["gemini-on", "gemini-off", "gemini-conflict", "gemini-app", "page-region"],
+  MetaAI: ["geo-page", "meta-challenge", "meta-app"],
+};
 const SCRIPT_SERVICES = ["TikTok", "DisneyPlus", "Netflix", "Youtube", "AmazonPrimeVideo", "Reddit", "ChatGPT",
   "Meta", "InstagramAudio", "Spotify"];
 const SERVICES = [...new Set([...SCRIPT_SERVICES, ...DIRECT_SERVICES])];
@@ -17,13 +25,38 @@ const STATUSES = ["unlocked", "blocked", "partial", "unsupported"];
 const object = value => value && typeof value === "object" && !Array.isArray(value);
 const score = value => typeof value === "string" && /^\d{1,3}(?:\.\d{1,4})?%?$/.test(value);
 const region = value => typeof value === "string" && /^[A-Z]{2}$/.test(value);
-const mediaRow = (row, name, evidence = false) => object(row) &&
-  (STATUSES.includes(row.status) || (name === "Claude" && row.status === "reachable") ||
-    (["Claude", "MetaAI"].includes(name) && ["challenge", "denied"].includes(row.status) && row.mode === undefined) ||
-    ((DIRECT_SERVICES.includes(name) || name === "Meta") && row.status === "region" && region(row.region) && row.mode === undefined) ||
-    (evidence && ["failed", "unknown"].includes(row.status))) &&
-  Object.entries(row).every(([field, item]) => field === "status" || (field === "region" ? region(item)
-    : field === "mode" && ["native", "dns"].includes(item)));
+function webField(name, row, field, value) {
+  if (field === "rule") return WEB_RULES.includes(value) || SERVICE_RULES[name].includes(value);
+  if (field === "httpStatus") return Number.isInteger(value) && value >= 100 && value <= 599;
+  if (!region(row.region)) return false;
+  if (field === "regionSource") return name === "Claude" ? value === "claude-trace"
+    : value === "page" || (name === "Gemini" && value === "region-restriction");
+  if (name === "MetaAI") return false;
+  if (field === "policyDate") return !!row.policy && typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return field === "policy" && !!row.policyDate && (["supported", "unlisted"].includes(value) ||
+    (name === "Gemini" && row.region === "CN" && value === "workspace") ||
+    (name === "Claude" && row.region === "UA" && value === "subregion"));
+}
+
+function mediaRow(row, name, source) {
+  if (!object(row)) return false;
+  const ai = AI_SERVICES.includes(name) && (!source || source === "service");
+  const status = row.status;
+  if (!(STATUSES.includes(status) ||
+    ((ai || source) && ["failed", "unknown"].includes(status)) ||
+    ((DIRECT_SERVICES.includes(name) || name === "Meta") && status === "region" && region(row.region)) ||
+    (ai && ["reachable", "challenge", "denied", "restricted", "rate-limited", "unavailable"].includes(status)) ||
+    (!source && name === "Claude" && status === "region-supported" && region(row.region)) ||
+    (!source && status === "conditional" && ((name === "Gemini" && row.region === "CN") ||
+      (name === "Claude" && row.region === "UA"))))) return false;
+  return Object.entries(row).every(([field, item]) => {
+    if (field === "status") return true;
+    if (field === "region") return region(item);
+    if (field === "mode") return ["native", "dns"].includes(item) && status !== "region" &&
+      (!ai || ["reachable", "unlocked", "partial"].includes(status));
+    return ai && source === "service" && !!row.rule && webField(name, row, field, item);
+  });
+}
 
 function validateDiagnostics(data, kind) {
   if (!DIAGNOSTICS.includes(kind)) return;
@@ -42,7 +75,7 @@ function validateDiagnostics(data, kind) {
         !Object.keys(checks).length || Object.entries(checks).some(([source, row]) =>
           !(["ipQuality", "regionRestriction"].includes(source) || (source === "service" && DIRECT_SERVICES.includes(name)) ||
             (source === "mihomoQuality" && SCRIPT_SERVICES.includes(name))) ||
-          !mediaRow(row, name, true)))))
+          !mediaRow(row, name, source)))))
     throw new Error("解锁判定依据格式无效");
   if (rows === undefined && data.state === "failed") return;
   const keys = ip ? PROVIDERS : SERVICES;
@@ -67,6 +100,16 @@ function resetCycle(value, now = Date.now()) {
 function youtubeRegion(row, evidence) {
   const check = evidence?.Youtube?.regionRestriction;
   return row?.status === "blocked" && !row.region && check?.status === "blocked" && check.region === "CN" ? "CN" : row?.region;
+}
+
+function publicService(name, row, evidence) {
+  const result = { status: row.status, region: name === "Youtube" ? youtubeRegion(row, evidence) : row.region, mode: row.mode };
+  const check = evidence?.[name]?.service;
+  if (AI_SERVICES.includes(name) && check?.rule) {
+    const { status, rule, httpStatus, regionSource, policy, policyDate } = check;
+    result.check = { status, rule, httpStatus, regionSource, policy, policyDate };
+  }
+  return result;
 }
 
 function homeDiagnosticsStore(root, isMissingFile) {
@@ -99,7 +142,7 @@ function homeDiagnosticsStore(root, isMissingFile) {
       if (data.state !== "failed") {
         for (const [name, value] of Object.entries(data[field])) rows[name] = ip
           ? { usage: value.usage, company: value.company, score: value.score }
-          : { status: value.status, region: name === "Youtube" ? youtubeRegion(value, data.mediaEvidence) : value.region, mode: value.mode };
+          : publicService(name, value, data.mediaEvidence);
       }
     } catch (_error) { return; }
     const risk = ip && data.state !== "failed"

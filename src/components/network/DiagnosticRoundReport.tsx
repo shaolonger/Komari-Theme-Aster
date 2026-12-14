@@ -1,13 +1,15 @@
+import { Fragment } from "react";
 import {
   IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, dbIpScoreSchema, ipKinds, ipProvidersSchema, isYoutubeChina,
-  ipLocationSchema, ipLocationType, mediaDescriptions, mediaEvidenceSchema, mediaServicesSchema, mediaStatuses, riskPresentation, riskScoresSchema, riskValue,
+  ipLocationSchema, ipLocationType, mediaEvidenceSchema, mediaServicesSchema, riskPresentation, riskScoresSchema, riskValue,
 } from "@/services/homeDiagnostics";
+import { mediaCheckDetails, mediaDescriptions, mediaStatuses } from "@/services/mediaPresentation";
 import type { ReportRound } from "@/services/reportObservatory";
 import { NetworkBadge } from "./NetworkUi";
 import { reportLabels } from "./reportMetrics";
 import { formatNetworkTime } from "./shared";
 
-const evidenceStatuses = { ...mediaStatuses, failed: "检测失败", unknown: "未能确认" };
+const evidenceStatuses = { ...mediaStatuses, unknown: "未能确认" };
 const evidenceSources = { mihomoQuality: "mihomoQ/IPQuality", service: "服务直接检测", ipQuality: "IPQuality", regionRestriction: "RegionRestrictionCheck" } as const;
 const mediaNames = Object.keys(MEDIA_SERVICES) as (keyof typeof MEDIA_SERVICES)[];
 const modeLabel = (mode?: string) => mode === "native" ? "原生" : mode === "dns" ? "DNS" : "—";
@@ -73,8 +75,8 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
         {evidence && <details>
           <summary>查看各来源的判定依据</summary>
           {Object.values(evidence).some(item => item?.service) && <p className="report-caption">
-            Meta 检查社交服务，Meta AI 单独检查。Claude 的地区来自服务入口。需验证、请求被拒或仅地区时无法确认解锁。
-            可访问仅表示网页入口可达。Spotify 检查注册市场，IGAudio 检查公开样本的音乐是否静音。
+            Meta 社交服务与 Meta AI 分开检测。「地区支持」仅说明地区在官方名单内，「可访问」表示已识别到网页入口。
+            AI 网页检测未登录账号，也未验证实际对话权限。Spotify 检查注册市场，IGAudio 检查公开样本的音乐是否静音。
           </p>}
           <div className="report-table-scroll">
             <table aria-label="解锁判定依据">
@@ -82,9 +84,15 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
               <tbody>{mediaNames.flatMap(name => (Object.keys(evidenceSources) as (keyof typeof evidenceSources)[]).map(source => {
                 const row = evidence[name]?.[source];
                 const china = isYoutubeChina(name, row);
-                return row ? <tr key={name + ":" + source}><th scope="row">{MEDIA_SERVICES[name]}</th>
+                if (!row) return null;
+                const verdict = services?.[name]?.status;
+                return <Fragment key={name + ":" + source}><tr><th scope="row">{MEDIA_SERVICES[name]}</th>
                   <td>{evidenceSources[source]}</td><td>{china ? <NetworkBadge state="blocked">中国</NetworkBadge> : evidenceStatuses[row.status]}</td>
-                  <td>{china ? <span className="report-unlock-restricted-region">CN</span> : row.region || "—"}</td><td>{modeLabel(row.mode)}</td></tr> : null;
+                  <td>{china ? <span className="report-unlock-restricted-region">CN</span> : row.region || "—"}</td><td>{modeLabel(row.mode)}</td></tr>
+                  {row.rule && <tr><td className="report-ai-evidence" colSpan={5}>
+                    {mediaCheckDetails(row)}{verdict && verdict !== row.status && <strong> · 综合判断为「{mediaStatuses[verdict]}」</strong>}
+                  </td></tr>}
+                </Fragment>;
               }))}</tbody>
             </table>
           </div>

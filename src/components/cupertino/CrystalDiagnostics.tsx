@@ -2,7 +2,8 @@ import { memo, useId, useState, type ComponentProps } from "react";
 import { ArrowLeftRight, ChevronDown } from "lucide-react";
 import { NetworkSummary } from "@/components/aurora/AuroraNodeCard";
 import { useHomeRoutes } from "@/hooks/useHomeRoutes";
-import { IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, ipKinds, ipLocationType, isYoutubeChina, mediaDescriptions, mediaStatuses, riskPresentation, riskValue, type HomeDiagnosticNode } from "@/services/homeDiagnostics";
+import { IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, ipKinds, ipLocationType, isYoutubeChina, riskPresentation, riskValue, type HomeDiagnosticNode } from "@/services/homeDiagnostics";
+import { mediaStatuses, mediaTooltip } from "@/services/mediaPresentation";
 import { regionLabel } from "@/utils/regionLabel";
 import { formatDisplayDateTime } from "@/utils/timeDisplay";
 
@@ -118,10 +119,11 @@ function MediaUnlock({ snapshot, family, timeZone }: {
             if (metaCell && key !== meta) return null;
             const row = services[key];
             const china = isYoutubeChina(key, row);
-            const tone = row?.status === "unlocked" ? "good" : row?.status === "blocked" ? "bad"
-              : row?.status === "partial" || row?.status === "challenge" || row?.status === "denied" ? "warn"
-              : row?.status === "region" || row?.status === "reachable" ? "info" : "neutral";
-            return <li key={metaCell ? "meta" : key} title={mediaDescriptions[key]}>
+            const status = row?.status ?? "unknown";
+            const tone = ["unlocked", "reachable"].includes(status) ? "good" : ["blocked", "restricted"].includes(status) ? "bad"
+              : ["partial", "challenge", "denied", "conditional", "rate-limited"].includes(status) ? "warn"
+              : ["region", "region-supported"].includes(status) ? "info" : "neutral";
+            return <li key={metaCell ? "meta" : key} title={mediaTooltip(key, row)}>
               {metaCell && both ? <strong><button type="button" className="crystal-meta-switch"
                 aria-label={`当前为 ${label}，切换至 ${showAI ? "Meta" : "Meta AI"}`}
                 onClick={event => { event.stopPropagation(); setShowAI(!showAI); }}>

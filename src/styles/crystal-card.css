@@ -659,6 +659,10 @@ a.crystal-quality:hover { filter: brightness(.93); }
   background: var(--crystal-arrow-blue);
   color: var(--crystal-blue);
 }
+.crystal-diagnostic-badge:is([data-tone="bad"], [data-tone="neutral"], [data-tone="warn"]) + .crystal-unlock-tags span:not([data-mode]) {
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
 .crystal-diagnostic-empty { margin: .7em .3em .35em; color: var(--text-secondary); }
 .crystal-risk {
   display: grid;

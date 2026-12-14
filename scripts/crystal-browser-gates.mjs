@@ -258,7 +258,9 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         AmazonPrimeVideo: { status: "unlocked", mode: "native" },
         Reddit: { status: "blocked" },
         ChatGPT: { status: "unsupported", region: "TW", mode: "dns" },
-        Claude: { status: "challenge", region: "US" }, Gemini: { status: "unlocked", region: "US", mode:"native" },
+        Claude: { status: "region-supported", region: "US", check: { status: "challenge", rule: "cf-header", httpStatus: 403,
+          regionSource: "claude-trace", policy: "supported", policyDate: "2026-12-13" } },
+        Gemini: { status: "unlocked", region: "US", mode:"native" },
         Meta: { status: "unlocked", region: "JP", mode: "native" }, MetaAI: { status: "challenge" },
         Spotify: { status: "unlocked", region: "US", mode: "dns" },
         InstagramAudio: { status: "unlocked", region: "JP", mode: "native" },
@@ -283,7 +285,8 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
       !ip.querySelector('.crystal-diagnostic-header svg') && ip.querySelectorAll('.crystal-family-tabs').length===1 &&
       ip.querySelector('.crystal-ip-type').textContent === '原生IP' &&
       document.querySelector(${JSON.stringify(otherIp)}).querySelector('.crystal-ip-type').textContent === '广播IP' &&
-      unlock.textContent.includes('Claude需验证US') && unlock.textContent.includes('Meta解锁JP原生') &&
+      unlock.textContent.includes('Claude地区支持US') && unlock.textContent.includes('Meta解锁JP原生') &&
+      unlock.querySelector('li[title*="需验证"][title*="HTTP 403"][title*="官方支持该地区"] [data-tone="info"]') &&
       unlock.textContent.includes('Spotify解锁USDNS') && unlock.textContent.includes('IGAudio解锁JP原生') &&
       ip.textContent.includes('机房') && ip.querySelector('table tbody').rows.length === 2 &&
       ip.querySelector('.crystal-risk').textContent.includes('Scamalytics63高风险') &&

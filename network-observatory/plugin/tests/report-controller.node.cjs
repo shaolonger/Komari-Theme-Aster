@@ -160,10 +160,12 @@ test("homepage diagnostics schedule both address families and publish only selec
             ipMode: task.options.family === "6" ? "lite" : "full", dbIpScore: "0",
             ipLocation: task.options.family === "6" ? { used: "JP" } : { used: "US", registered: "GB" } }
         : { kind: task.operation, state: "partial", services: { Netflix: { status: "unlocked", region: "JP", mode: "dns" }, Youtube: { status: "blocked" },
-              Claude: { status: "challenge", region: "US" }, Gemini: { status: "region", region: "US" }, MetaAI: { status: "denied" },
+              Claude: { status: "region-supported", region: "US" }, Gemini: { status: "region", region: "US" }, MetaAI: { status: "denied" },
               Meta: { status: "unlocked", region: "JP", mode: "native" },
               Spotify: { status: "unlocked", region: "JP", mode: "dns" }, InstagramAudio: { status: "unlocked", region: "JP", mode: "native" } },
             mediaEvidence: { Netflix: { ipQuality: { status: "unlocked", region: "JP", mode: "dns" }, regionRestriction: { status: "partial", region: "JP" } },
+              Claude: { service: { status: "challenge", rule: "cf-header", httpStatus: 403, region: "US",
+                regionSource: "claude-trace", policy: "supported", policyDate: "2026-12-13" } },
               Gemini: { service: { status: "unknown" }, regionRestriction: { status: "region", region: "US" } },
               Meta: { mihomoQuality: { status: "unlocked", region: "JP", mode: "native" } },
               MetaAI: { service: { status: "denied" } },
@@ -175,6 +177,11 @@ test("homepage diagnostics schedule both address families and publish only selec
           assert.equal((await post("/result", { id: task.id, data: { ...data, ipLocation } })).status, 400);
       }
       if (task.operation === "media-unlock") {
+        for (const invalid of [{ body: "page" }, { cookie: "private" }, { httpStatus: 900 }, { rule: "meta-app" },
+          { policy: "workspace" }, { regionSource: "192.0.2.5" }, { policyDate: "yesterday" }]) {
+          const service = { ...data.mediaEvidence.Claude.service, ...invalid };
+          assert.equal((await post("/result", { id: task.id, data: { ...data, mediaEvidence: { Claude: { service } } } })).status, 400);
+        }
         assert.equal((await post("/result", { id: task.id, data: { ...data, services: { Claude: { status: "challenge", mode: "native" } } } })).status, 400);
         assert.equal((await post("/result", { id: task.id, data: { ...data, mediaEvidence: { MetaAI: { mihomoQuality: { status: "unlocked" } } } } })).status, 400);
         assert.equal((await post("/result", { id: task.id, data: { ...data, services: { Gemini: { status: "region" } } } })).status, 400);
@@ -201,12 +208,17 @@ test("homepage diagnostics schedule both address families and publish only selec
     assert.equal((await read())[A]["media-unlock"]["6"].services.Youtube.region, "CN");
     const extra = (await read())[A]["media-unlock"]["6"].services;
     assert.deepEqual([extra.Claude.status, extra.Claude.region, extra.Gemini.region, extra.MetaAI.status, extra.Meta.mode, extra.Spotify.mode, extra.InstagramAudio.status],
-      ["challenge", "US", "US", "denied", "native", "dns", "unlocked"]);
+      ["region-supported", "US", "US", "denied", "native", "dns", "unlocked"]);
+    assert.deepEqual(extra.Claude.check, { status: "challenge", rule: "cf-header", httpStatus: 403,
+      regionSource: "claude-trace", policy: "supported", policyDate: "2026-12-13" });
+    assert.equal(extra.Gemini.check, undefined);
     assert.equal((await read())[A]["media-unlock"]["6"].mediaEvidence, undefined);
     const media = (await f.invoke("GET", v3 + "/nodes/" + A + "/rounds?module=media-unlock")).body.rounds[0];
     const mediaRound = (await f.invoke("GET", v3 + "/nodes/" + A + "/rounds/" + media.id)).body;
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.ChatGPT.regionRestriction.status, "unknown");
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.Gemini.service.status, "unknown");
+    assert.equal(mediaRound.slots[0].metrics.services.Claude.status, "region-supported");
+    assert.deepEqual(mediaRound.slots[0].metrics.mediaEvidence.Claude.service, { ...extra.Claude.check, region: "US" });
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.Meta.mihomoQuality.region, "JP");
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.MetaAI.service.status, "denied");
     const publish = (section, latestRevision, display) => f.invoke("PUT", v3 + "/home-diagnostics", { section, nodeUuids: [A], revision: latestRevision, display });

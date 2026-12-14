@@ -961,23 +961,72 @@ def country_code(value):
     return code if code in COUNTRY_CODES else COUNTRIES.get(code)
 
 
+# Offline snapshots. Update these together, keeping the policy date in past reports.
+AI_POLICY_DATE = "2026-12-13"
+# https://www.anthropic.com/legal/supported-regions (effective 2026-11-12)
+CLAUDE_REGIONS = frozenset("""
+AD AE AG AL AM AO AR AT AU AZ BA BB BD BE BF BG BH BI BJ BN BO BR BS BT BW BZ CA CD CF CG CH
+CI CL CM CO CR CV CY CZ DE DJ DK DM DO DZ EC EE EG ER ES ET FI FJ FM FR GA GB GD GE GH GM GN
+GQ GR GT GW GY HN HR HT HU ID IE IL IN IQ IS IT JM JO JP KE KG KH KI KM KN KR KW KZ LA LB LC
+LI LK LR LS LT LU LV LY MA MC MD ME MG MH MK ML MN MR MT MU MV MW MX MY MZ NA NE NG NI NL NO
+NP NR NZ OM PA PE PG PH PK PL PS PT PW PY QA RO RS RW SA SB SC SD SE SG SI SK SL SM SN SO SR
+SS ST SV SZ TD TG TH TJ TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VN VU WS ZA ZM ZW
+""".split())
+# Anthropic includes territories and dependencies of supported countries.
+CLAUDE_TERRITORIES = frozenset("""
+AI AS AW AX BL BM BQ BV CC CK CW CX FK FO GF GG GI GL GP GS GU HM IM IO JE KY
+MF MP MQ MS NC NF NU PF PM PN PR RE SH SJ SX TC TF TK UM VG VI WF YT
+""".split())
+# https://support.google.com/gemini/answer/13575153 (web, not mobile or API)
+GEMINI_REGIONS = frozenset("""
+AD AE AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS
+BT BW BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH
+ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN
+HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK
+LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC
+NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RW SA
+SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TC TD TF TG TH TJ TK TL TM TN TO TR
+TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW
+""".split())
+
+
+def web_policy(name, region):
+    if not region or region not in COUNTRY_CODES:
+        return None
+    if name == "Claude":
+        if region == "UA":  # Exceptions below country level cannot be inferred here.
+            return "subregion"
+        return "supported" if region in CLAUDE_REGIONS or region in CLAUDE_TERRITORIES else "unlisted"
+    if name == "Gemini":
+        if region == "CN":
+            return "workspace"
+        return "supported" if region in GEMINI_REGIONS else "unlisted"
+    return None
+
+
 def service_request(url, family, env, root):
-    """Only fixed public endpoints, no local credentials or automatic redirects."""
+    """Fixed public endpoints. Discard headers after extracting the challenge flag."""
     if cancelled():
-        return 0, "", "", ""
+        return 0, "", "", "", "network"
     with tempfile.NamedTemporaryFile(dir=root) as body:
         args = ["curl", "-q", "-" + family, "-sS", "--proto", "=https", "--compressed",
                 "--max-time", "8", "--connect-timeout", "4", "--max-filesize", "3145728",
                 "-A", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 "-H", "Accept-Language: en-US,en;q=0.9", "-o", body.name,
-                "-w", r"%{http_code}\n%{redirect_url}\n%{remote_ip}"]
+                "-D", "-", "-w", r"\n%{http_code}\n%{redirect_url}\n%{remote_ip}"]
         code, meta, _ = execute([*args, url], timeout=10, env=env, cwd=str(root), input_text="")
-        if code or meta.count("\n") != 2:
-            return 0, "", "", ""
-        http, redirect, peer = meta.split("\n")
+        if code or meta.count("\n") < 3:
+            cause = {28: "timeout", 124: "timeout", 63: "oversize", 6: "dns-error"}.get(code, "network")
+            return 0, "", "", "", cause
+        headers, http, redirect, peer = meta.rsplit("\n", 3)
+        if not http.isdigit() or not 100 <= int(http) <= 599:
+            return 0, "", "", "", "network"
         if not peer or str(ipaddress.ip_address(peer).version) != family:
-            return 0, "", "", ""
-        return int(http), body.read(3145728).decode("utf-8", "replace"), redirect, peer
+            return 0, "", "", "", "family"
+        # Ignore any interim responses, including HTTP 103 Early Hints.
+        final_headers = headers.replace("\r\n", "\n").strip().split("\n\n")[-1]
+        challenged = re.search(r"^cf-mitigated:[ \t]*challenge[ \t]*$", final_headers, re.I | re.M)
+        return int(http), body.read(3145728).decode("utf-8", "replace"), redirect, peer, "cf-header" if challenged else ""
 
 
 def service_mode(name, family, peer, env):
@@ -1002,52 +1051,73 @@ def service_mode(name, family, peer, env):
     return None
 
 
-def service_signal(name, http, body, redirect=""):
-    """Interpret only service-specific signals. A generic 200/403 isn't proof."""
-    failed, unknown = {"status": "failed"}, {"status": "unknown"}
-    if not http or http == 429 or http >= 500:
-        return failed
+def service_signal(name, http, body, redirect="", signal=""):
+    """Raw endpoint observation, independent of region policy or other providers."""
+    def observed(status, rule, region=None):
+        row = {"status": status, "rule": rule}
+        if http:
+            row["httpStatus"] = http
+        if region:
+            row.update(region=region, regionSource="page")
+        return row
+
+    if not http:
+        return observed("failed", signal or "network")
+    if http == 429:
+        return observed("rate-limited", "rate-limit")
+    if http >= 500:
+        return observed("unavailable", "server-error")
     if http == 451:
-        return {"status": "blocked"}
+        return observed("restricted", "http-451")
+    if signal == "cf-header":
+        return observed("challenge", signal)
     if name == "Claude" and 300 <= http < 400:
         target = urlsplit(redirect)
-        if target.hostname in ("www.anthropic.com", "anthropic.com", "claude.ai") and target.path.rstrip("/") in (
+        if target.scheme == "https" and target.hostname in ("www.anthropic.com", "anthropic.com", "claude.ai") and target.path.rstrip("/") in (
                 "/app-unavailable-in-region", "/unavailable"):
-            return {"status": "blocked"}
-    if re.search(r"challenge-platform|executeChallenge\(|<title>Just a moment|cf-chl-", body, re.I):
-        return {"status": "challenge"} if name in ("Claude", "MetaAI") else unknown
-    if name == "MetaAI" and http in (200, 403) and "AbraGeoBlockedErrorRoot" in body:
-        return {"status": "blocked"}
-    if http == 403 and name in ("Claude", "MetaAI"):
-        return {"status": "denied"}
-    if http != 200:
-        return unknown
+            return observed("restricted", "geo-redirect")
+    if http not in (200, 403):
+        return observed("unknown", "unexpected-http")
+
+    # Passive JavaScript Detections can be injected into an otherwise normal page.
+    # A script URL, a function definition or a login link alone proves nothing.
+    if name == "Claude" and re.search(r"Claude (?:is not|isn.t) available in your (?:country|region)", body, re.I):
+        return observed("restricted", "geo-page")
+    if name == "MetaAI" and "AbraGeoBlockedErrorRoot" in body:
+        return observed("restricted", "geo-page")
+    if re.search(r"<title\b[^>]*>\s*Just a moment\b", body, re.I):
+        return observed("challenge", "challenge-title")
+    if name == "MetaAI" and (http == 403 or "KadabraRootContainer" not in body) and re.search(
+            r"\bexecuteChallenge\s*\(\s*\)(?!\s*\{)", body):
+        return observed("challenge", "meta-challenge")
+    if http == 403:
+        return observed("denied", "forbidden")
+
     if name == "Gemini":
         page = body.replace('\\"', '"')
-        found = re.search(r',2,1,200,"([A-Z]{3})"', page)
-        region = country_code(found[1]) if found else None
+        codes = {country_code(code) for code in re.findall(r',2,1,200,"([A-Z]{3})"', page)}
+        region = next(iter(codes)) if len(codes) == 1 else None
         flags = set(re.findall(r'(?:\b45631641,null,|"45631641"\s*:\s*)(true|false)', page))
-        if len(flags) == 1 and "BardChatUi" in page:
-            return media_observation("unlocked" if "true" in flags else "blocked", region)
+        if "BardChatUi" in page:
+            if len(flags) == 1:
+                return observed("unlocked", "gemini-on", region) if "true" in flags else observed("blocked", "gemini-off", region)
+            return observed("reachable", "gemini-conflict" if flags else "gemini-app", region)
         if region:
-            return media_observation("region", region)
+            return observed("region", "page-region", region)
     if name == "MetaAI" and "KadabraRootContainer" in body:
-        found = re.search(r'"(?:ipCountry|country_code)"\s*:\s*"([A-Z]{2})"', body)
-        return media_observation("unlocked", country_code(found[1]) if found else "")
-    if name == "Claude" and re.search(r"<title[^>]*>[^<]{0,60}\bClaude\b", body, re.I):
-        if re.search(r"Claude (?:is not|isn.t) available in your (?:country|region)", body, re.I):
-            return {"status": "blocked"}
-        if re.search(r"Sign in to Claude|Log in to Claude|Welcome to Claude|Continue with Google|/login\?", body, re.I):
-            return {"status": "reachable"}
-    return unknown
+        codes = {country_code(code) for code in re.findall(r'"(?:ipCountry|country_code)"\s*:\s*"([A-Z]{2})"', body)}
+        return observed("reachable", "meta-app", next(iter(codes)) if len(codes) == 1 else None)
+    if name == "Claude" and re.search(r"<title\b[^>]*>[^<]{0,60}\bClaude\b", body, re.I):
+        if re.search(r"Sign in to Claude|Log in to Claude|Welcome to Claude|Continue with (?:Google|Apple|email)", body, re.I):
+            return observed("reachable", "claude-login")
+    return observed("unknown", "no-signal")
 
 
 def claude_region(family, env, root):
-    # Claude's own edge can report its location even if the main page needs
-    # browser verification. It is never evidence of account or chat access.
+    # A trace describes the network edge only. Never store the IP or raw body.
     try:
-        code, text, _, _ = service_request("https://claude.ai/cdn-cgi/trace", family, env, root)
-        if code != 200 or len(text) > 2048:
+        code, text, _, _, signal = service_request("https://claude.ai/cdn-cgi/trace", family, env, root)
+        if code != 200 or signal or len(text) > 2048:
             return None
         fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
         if fields.get("h") != "claude.ai" or str(ipaddress.ip_address(fields.get("ip", "")).version) != family:
@@ -1061,25 +1131,62 @@ def probe_service(name, family, env, root, event):
     _task_local.cancel = event
     try:
         url = DIRECT_SERVICES[name]
-        http, body, redirect, peer = service_request(url, family, env, root)
-        if name == "Claude" and 300 <= http < 400:
+        http, body, redirect, peer, signal = service_request(url, family, env, root)
+        if name == "Claude" and 300 <= http < 400 and not signal:
             target = urlsplit(redirect)
-            if target.hostname == "claude.ai" and target.path.rstrip("/") == "/login":
-                http, body, redirect, peer = service_request(url + "login", family, env, root)
-        row = service_signal(name, http, body, redirect)
+            if target.scheme == "https" and target.hostname == "claude.ai" and target.path.rstrip("/") == "/login":
+                http, body, redirect, peer, signal = service_request(url + "login", family, env, root)
+        row = service_signal(name, http, body, redirect, signal)
         if name == "Claude" and http and not cancelled():
             region = claude_region(family, env, root)
             if region:
-                if row["status"] in ("unknown", "failed"):
-                    row = {"status": "region"}
-                row["region"] = region
+                row.update(region=region, regionSource="claude-trace")
         if row["status"] in ("unlocked", "reachable"):
             mode = service_mode(name, family, peer, env)
             if mode:
                 row["mode"] = mode
         return row
     except (OSError, ValueError, RecursionError):
-        return {"status": "failed"}
+        return {"status": "failed", "rule": "network"}
+
+
+def ai_verdict(name, observation, hint, issues):
+    """Keep the direct result in evidence. Derive a separate, compact card verdict."""
+    check = dict(observation)
+    if hint and not check.get("region"):
+        check.update(region=hint, regionSource="region-restriction")
+    elif hint and hint != check["region"]:
+        issues.append(name + " 地区不一致，采用服务端结果")
+    region = check.get("region")
+    policy = web_policy(name, region)
+    if policy:
+        check.update(policy=policy, policyDate=AI_POLICY_DATE)
+    status = check["status"]
+    issue = {
+        "failed": "检测失败", "rate-limited": "请求限流", "unavailable": "服务异常",
+        "denied": "拒绝探测请求", "challenge": "需要浏览器验证，未确认解锁", "unknown": "未确认网页状态",
+    }.get(status)
+    if issue:
+        issues.append(name + " " + issue)
+    if check.get("rule") == "gemini-conflict":
+        issues.append("Gemini 功能标记不一致")
+    if status in ("reachable", "unlocked", "challenge", "region", "unknown"):
+        if policy == "unlisted":
+            if status in ("reachable", "unlocked"):
+                issues.append(name + " 网页信号与支持地区列表不一致")
+            status = "restricted"
+        elif policy in ("workspace", "subregion"):
+            status = "conditional"
+        elif name == "Claude" and policy == "supported" and status in ("challenge", "unknown"):
+            status = "region-supported"
+        elif status == "unknown" and region:
+            status = "region"
+    verdict = {"status": status}
+    if region:
+        verdict["region"] = region
+    if check.get("mode") and status in ("unlocked", "reachable"):
+        verdict["mode"] = check["mode"]
+    return verdict, check
 
 
 def media_rows(output, primary):
@@ -1364,20 +1471,17 @@ def media_result(report, output, issues, direct=None):
         region = country_code(value)
         if name and region:
             hints[name] = region
-    for name, row in (direct or {}).items():
-        evidence.setdefault(name, {})["service"] = row
-        if row["status"] not in ("failed", "unknown"):
-            rows[name] = row
-        if row["status"] == "challenge":
-            issues.append(name + " 需要浏览器验证，无法确认解锁")
-        elif row["status"] == "denied":
-            issues.append(name + " 拒绝了探测请求（HTTP 403），未确认地区限制")
+    for name, observation in (direct or {}).items():
+        rows[name], check = ai_verdict(name, observation, hints.get(name), issues)
+        evidence.setdefault(name, {})["service"] = check
     for name, hint in hints.items():
         observation = media_observation("region", hint)
         evidence.setdefault(name, {})["regionRestriction"] = observation
-        row = rows.setdefault(name, observation)
-        if row.get("region") and row["region"] != hint:
-            issues.append(name + " 地区不一致，采用服务端结果")
+        if name not in (direct or {}):
+            row = rows.setdefault(name, observation)
+            if row.get("region") and row["region"] != hint:
+                issues.append(name + " 地区不一致，采用服务端结果")
+
     for name, row in rows.items():
         if row["status"] == "region":
             issues.append("IGAudio 未取得样本音乐静音标记" if name == "InstagramAudio" else name + " 仅识别到地区")
@@ -1396,7 +1500,8 @@ def media_result(report, output, issues, direct=None):
         issues.append("缺少地区或方式：" + "、".join(missing_metadata))
     if conflicts:
         issues.append("两套脚本判定不同，采用 mihomoQ/IPQuality：" + "、".join(conflicts))
-    return {"kind": "media-unlock", "state": "failed" if not rows else "partial" if issues else "ok",
+    has_result = any(row["status"] not in ("failed", "unknown") for row in rows.values())
+    return {"kind": "media-unlock", "state": "failed" if not has_result else "partial" if issues else "ok",
             "diagnostic": "。".join(issues), **({"services": rows} if rows else {}),
             **({"mediaEvidence": evidence} if evidence else {})}
 
