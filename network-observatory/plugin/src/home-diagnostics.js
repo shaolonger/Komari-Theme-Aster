@@ -26,6 +26,13 @@ const object = value => value && typeof value === "object" && !Array.isArray(val
 const score = value => typeof value === "string" && /^\d{1,3}(?:\.\d{1,4})?%?$/.test(value);
 const region = value => typeof value === "string" && /^[A-Z]{2}$/.test(value);
 function webField(name, row, field, value) {
+  if (name === "Claude" || name === "MetaAI") {
+    if (field === "api") return ["failed", "unconfirmed", "auth-required"].includes(value) &&
+      (value !== "auth-required" || row.apiHttpStatus === 401);
+    if (field === "apiHttpStatus") return !!row.api && Number.isInteger(value) && value >= 100 && value <= 599;
+    if (field === "browser") return ["restricted", "rate-limited", "challenge", "composer", "login", "unknown",
+      "error", "timeout", "low-memory", "missing", "no-family"].includes(value);
+  }
   if (field === "rule") return WEB_RULES.includes(value) || SERVICE_RULES[name].includes(value);
   if (field === "httpStatus") return Number.isInteger(value) && value >= 100 && value <= 599;
   if (!region(row.region)) return false;
@@ -47,6 +54,7 @@ function mediaRow(row, name, source) {
     ((DIRECT_SERVICES.includes(name) || name === "Meta") && status === "region" && region(row.region)) ||
     (ai && ["reachable", "challenge", "denied", "restricted", "rate-limited", "unavailable"].includes(status)) ||
     (!source && name === "Claude" && status === "region-supported" && region(row.region)) ||
+    (!source && ["Claude", "MetaAI"].includes(name) && status === "api-reachable") ||
     (!source && status === "conditional" && ((name === "Gemini" && row.region === "CN") ||
       (name === "Claude" && row.region === "UA"))))) return false;
   return Object.entries(row).every(([field, item]) => {
@@ -106,8 +114,8 @@ function publicService(name, row, evidence) {
   const result = { status: row.status, region: name === "Youtube" ? youtubeRegion(row, evidence) : row.region, mode: row.mode };
   const check = evidence?.[name]?.service;
   if (AI_SERVICES.includes(name) && check?.rule) {
-    const { status, rule, httpStatus, regionSource, policy, policyDate } = check;
-    result.check = { status, rule, httpStatus, regionSource, policy, policyDate };
+    const { status, rule, httpStatus, regionSource, policy, policyDate, api, apiHttpStatus, browser } = check;
+    result.check = { status, rule, httpStatus, regionSource, policy, policyDate, api, apiHttpStatus, browser };
   }
   return result;
 }

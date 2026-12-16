@@ -41,7 +41,7 @@ const mediaFields = {
   mode: z.enum(["native", "dns"]).optional(),
 };
 const mediaStates = ["unlocked", "blocked", "partial", "unsupported", "region", "reachable", "challenge", "denied",
-  "region-supported", "restricted", "conditional", "rate-limited", "unavailable", "failed", "unknown"] as const;
+  "region-supported", "api-reachable", "restricted", "conditional", "rate-limited", "unavailable", "failed", "unknown"] as const;
 const mediaNames = z.enum(Object.keys(MEDIA_SERVICES) as [MediaName, ...MediaName[]]);
 const mediaRule = z.enum([
   "network", "timeout", "oversize", "dns-error", "family", "rate-limit", "server-error", "http-451",
@@ -51,6 +51,10 @@ const mediaRule = z.enum([
 const mediaCheck = z.object({
   ...mediaFields, status: z.enum(mediaStates),
   httpStatus: z.number().int().min(100).max(599).optional(),
+  api: z.enum(["failed", "unconfirmed", "auth-required"]).optional(),
+  apiHttpStatus: z.number().int().min(100).max(599).optional(),
+  browser: z.enum(["restricted", "rate-limited", "challenge", "composer", "login", "unknown", "error", "timeout",
+    "low-memory", "missing", "no-family"]).optional(),
   rule: mediaRule.optional(),
   policy: z.enum(["supported", "unlisted", "workspace", "subregion"]).optional(),
   regionSource: z.enum(["claude-trace", "page", "region-restriction"]).optional(),

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Fixed native measurements. Jobs are data; no supplied text is executed."""
 import hashlib
+import html
 import ipaddress
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import tempfile
@@ -832,6 +834,9 @@ MEDIA_GROUPS = {
 }
 DIRECT_SERVICES = {"Claude": "https://claude.ai/", "Gemini": "https://gemini.google.com/app",
                    "MetaAI": "https://www.meta.ai/"}
+AI_APIS = {"Claude": "https://api.anthropic.com/v1/models", "MetaAI": "https://www.meta.ai/ajax"}
+CLAUDE_HOSTS = ("claude.ai", "www.anthropic.com", "anthropic.com", "claude.com", "www.claude.com")
+CLAUDE_RESTRICTED = ("/app-unavailable-in-region", "/unavailable")
 IP_TYPES = {"isp": "isp", "line isp": "line-isp", "residential": "isp", "business": "business",
             "hosting": "hosting", "data center": "hosting", "datacenter": "hosting",
             "education": "education", "government": "government", "banking": "banking",
@@ -1014,6 +1019,10 @@ def service_request(url, family, env, root):
                 "-A", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 "-H", "Accept-Language: en-US,en;q=0.9", "-o", body.name,
                 "-D", "-", "-w", r"\n%{http_code}\n%{redirect_url}\n%{remote_ip}"]
+        if url in AI_APIS.values():
+            args += ["-H", "Accept: application/json"]
+            if url == AI_APIS["Claude"]:
+                args += ["-H", "anthropic-version: 2023-06-01"]
         code, meta, _ = execute([*args, url], timeout=10, env=env, cwd=str(root), input_text="")
         if code or meta.count("\n") < 3:
             cause = {28: "timeout", 124: "timeout", 63: "oversize", 6: "dns-error"}.get(code, "network")
@@ -1051,6 +1060,12 @@ def service_mode(name, family, peer, env):
     return None
 
 
+def geo_message(name, text):
+    service = "Claude" if name == "Claude" else "Meta AI"
+    return re.search(service + r" (?:is not|isn't|isn’t|is currently not|is unavailable|is not yet)"
+                     r"(?: available)?(?: yet)? (?:here\b|in (?:your|this) (?:country|region|location)\b)", text, re.I)
+
+
 def service_signal(name, http, body, redirect="", signal=""):
     """Raw endpoint observation, independent of region policy or other providers."""
     def observed(status, rule, region=None):
@@ -1073,18 +1088,22 @@ def service_signal(name, http, body, redirect="", signal=""):
         return observed("challenge", signal)
     if name == "Claude" and 300 <= http < 400:
         target = urlsplit(redirect)
-        if target.scheme == "https" and target.hostname in ("www.anthropic.com", "anthropic.com", "claude.ai") and target.path.rstrip("/") in (
-                "/app-unavailable-in-region", "/unavailable"):
+        if ((target.scheme == "https" and target.hostname in CLAUDE_HOSTS) or
+                (not target.scheme and not target.netloc)) and target.path.rstrip("/") in CLAUDE_RESTRICTED:
             return observed("restricted", "geo-redirect")
     if http not in (200, 403):
         return observed("unknown", "unexpected-http")
 
     # Passive JavaScript Detections can be injected into an otherwise normal page.
     # A script URL, a function definition or a login link alone proves nothing.
-    if name == "Claude" and re.search(r"Claude (?:is not|isn.t) available in your (?:country|region)", body, re.I):
-        return observed("restricted", "geo-page")
-    if name == "MetaAI" and "AbraGeoBlockedErrorRoot" in body:
-        return observed("restricted", "geo-page")
+    if name in AI_APIS:
+        # Ignore dormant strings in JavaScript localisation dictionaries.
+        text = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", body, flags=re.I | re.S)
+        text = " ".join(html.unescape(re.sub(r"<[^>]{1,1024}>", " ", text)).split())
+        if geo_message(name, text) or (name == "MetaAI" and "AbraGeoBlockedErrorRoot" in body):
+            return observed("restricted", "geo-page")
+        if name == "MetaAI" and "AbraRateLimitedErrorRoot" in body:
+            return observed("rate-limited", "rate-limit")
     if re.search(r"<title\b[^>]*>\s*Just a moment\b", body, re.I):
         return observed("challenge", "challenge-title")
     if name == "MetaAI" and (http == 403 or "KadabraRootContainer" not in body) and re.search(
@@ -1104,11 +1123,12 @@ def service_signal(name, http, body, redirect="", signal=""):
             return observed("reachable", "gemini-conflict" if flags else "gemini-app", region)
         if region:
             return observed("region", "page-region", region)
-    if name == "MetaAI" and "KadabraRootContainer" in body:
+    if name == "MetaAI" and any(marker in body for marker in (
+            "KadabraRootContainer", "AbraHomeRootConversationQuery", "AbraHomeRoot.react")):
         codes = {country_code(code) for code in re.findall(r'"(?:ipCountry|country_code)"\s*:\s*"([A-Z]{2})"', body)}
         return observed("reachable", "meta-app", next(iter(codes)) if len(codes) == 1 else None)
     if name == "Claude" and re.search(r"<title\b[^>]*>[^<]{0,60}\bClaude\b", body, re.I):
-        if re.search(r"Sign in to Claude|Log in to Claude|Welcome to Claude|Continue with (?:Google|Apple|email)", body, re.I):
+        if re.search(r"Sign in to Claude|Sign in or create an account|Log in to Claude|Welcome to Claude|Continue with (?:Google|Apple|email)", text, re.I):
             return observed("reachable", "claude-login")
     return observed("unknown", "no-signal")
 
@@ -1150,6 +1170,219 @@ def probe_service(name, family, env, root, event):
         return {"status": "failed", "rule": "network"}
 
 
+def api_signal(name, family, env, root):
+    """Only recognise the provider's anonymous JSON error, never a bare 401."""
+    result = {"api": "failed"}
+    try:
+        http, body, redirect, _, signal = service_request(AI_APIS[name], family, env, root)
+        if http:
+            result.update(apiHttpStatus=http, api="unconfirmed")
+        if http != 401 or signal or redirect or len(body) > 16384:
+            return result
+        data = json.loads(body)
+        error = data.get("error") if isinstance(data, dict) else None
+        if ((name == "Claude" and isinstance(error, dict) and error.get("type") == "authentication_error")
+                or (name == "MetaAI" and error == "Authentication required")):
+            result["api"] = "auth-required"
+    except (OSError, ValueError, RecursionError):
+        pass
+    return result
+
+
+# Only these names may resolve in Chromium. Pin each to one public IP of
+# the requested family, including static dependencies. No general proxy.
+BROWSER_HOSTS = {
+    "Claude": (*CLAUDE_HOSTS, "cdn.claude.ai", "static.claude.ai", "challenges.cloudflare.com"),
+    "MetaAI": ("www.meta.ai", "meta.ai", "static.xx.fbcdn.net", "static.xx.fbcdn.com",
+               "static.meta.ai", "graph.meta.ai", "static.cdninstagram.com"),
+}
+_browser_lock = threading.Lock()
+
+
+def browser_path():
+    for path in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome-stable",
+                 "/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"):
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def browser_pins(name, family, env):
+    def resolve(domain):
+        try:
+            code, output, _ = execute(["dig", "+tries=1", "+time=2", "+short", domain,
+                                       "AAAA" if family == "6" else "A"], timeout=3, env=env, input_text="")
+            if not code:
+                for line in output.splitlines():
+                    try:
+                        ip = ipaddress.ip_address(line.strip())
+                    except ValueError:
+                        continue
+                    if str(ip.version) == family and ip.is_global and not ip.is_multicast and not getattr(ip, "ipv4_mapped", None):
+                        return "[" + str(ip) + "]" if family == "6" else str(ip)
+        except OSError:
+            pass
+        return None
+
+    hosts = BROWSER_HOSTS[name]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return {domain: ip for domain, ip in zip(hosts, pool.map(resolve, hosts)) if ip}
+
+
+# Re-map stdin/stdout to Chromium's CDP pipes in a fresh interpreter. No
+# listening debug port and no preexec_fn in the multi-threaded runner.
+_BROWSER_EXEC = """
+import os, sys
+if sys.platform.startswith('linux'):
+    import ctypes
+    if ctypes.CDLL(None).prctl(47, 4, 0, 0, 0) != 0:  # PR_CAP_AMBIENT_CLEAR_ALL
+        sys.exit(1)
+os.dup2(0, 3)
+os.dup2(1, 4)
+os.dup2(2, 0)
+os.dup2(2, 1)
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+_VISIBLE_PAGE = """(() => {
+  const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+  const inputs = document.querySelectorAll('textarea:not(:disabled):not([readonly]),[contenteditable=true]');
+  return {origin: location.origin, path: location.pathname, text: document.body?.innerText.slice(0, 6000) || '',
+    title: document.title.slice(0, 200), editable: [...inputs].some(visible)};
+})()"""
+
+
+def rendered_signal(name, page):
+    if not isinstance(page, dict) or page.get("origin") not in {"https://" + host for host in (
+            CLAUDE_HOSTS if name == "Claude" else ("www.meta.ai", "meta.ai"))}:
+        return "unknown"
+    text = " ".join(str(page.get("text", "")).split())
+    title = str(page.get("title", ""))
+    if geo_message(name, text) or (name == "Claude" and str(page.get("path", "")).rstrip("/") in CLAUDE_RESTRICTED):
+        return "restricted"
+    if re.search(r"too many requests|rate limit exceeded", text, re.I):
+        return "rate-limited"
+    if re.search(r"just a moment|verify (?:that )?you are human|security verification|checking your browser|captcha",
+                 title + " " + text, re.I):
+        return "challenge"
+    if re.search(r"\b" + ("Claude" if name == "Claude" else "Meta AI") + r"\b", title + " " + text, re.I):
+        if page.get("editable") and re.search(r"ask (?:meta ai|anything)|how can I help|message Claude|start a chat|new chat", text, re.I):
+            return "composer"
+        if re.search(r"sign in|log in|continue with (?:email|google|apple|facebook|instagram)", text, re.I):
+            return "login"
+    return "unknown"
+
+
+def inspect_browser(process, name, deadline):
+    buffer = bytearray()
+    serial = 0
+    session = None
+
+    def call(method, **params):
+        nonlocal serial
+        serial += 1
+        msg = {"id": serial, "method": method, "params": params}
+        if session:
+            msg["sessionId"] = session
+        process.stdin.write(json.dumps(msg).encode() + b"\0")
+        process.stdin.flush()
+        while not cancelled() and time.monotonic() < deadline:
+            index = buffer.find(0)
+            if index < 0:
+                if len(buffer) > 1024 * 1024:
+                    raise ValueError("CDP message too large")
+                if not select.select([process.stdout], [], [], 0.25)[0]:
+                    continue
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    raise OSError("browser exited")
+                buffer.extend(chunk)
+                continue
+            reply = json.loads(buffer[:index])
+            del buffer[:index + 1]
+            if reply.get("id") == serial:
+                if "error" in reply:
+                    raise ValueError("CDP command failed")
+                return reply["result"]
+        raise TimeoutError()
+
+    target = call("Target.createTarget", url="about:blank")["targetId"]
+    session = call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+    if call("Page.navigate", url=DIRECT_SERVICES[name]).get("errorText"):
+        return "error"
+    last = "unknown"
+    # Allow a dynamic shell or an interstitial to settle. Never interact
+    # with a challenge, submit a prompt or enter account information.
+    while not cancelled() and time.monotonic() + 1 < deadline:
+        time.sleep(1)
+        result = call("Runtime.evaluate", expression=_VISIBLE_PAGE, returnByValue=True)
+        current = rendered_signal(name, result["result"].get("value"))
+        if current in ("restricted", "rate-limited") or (current == last and current in ("login", "composer")):
+            return current
+        last = current
+    return last
+
+
+def browser_check(name, family, env):
+    binary = browser_path()
+    if not binary:
+        return "missing"
+    if os.geteuid() == 0:
+        return "error"
+    # A single browser per runner, even when dual-stack tasks overlap.
+    deadline = time.monotonic() + 42
+    while not _browser_lock.acquire(timeout=0.25):
+        if cancelled() or time.monotonic() >= deadline:
+            return "timeout"
+    try:
+        if cancelled():
+            return "timeout"
+        if sys.platform.startswith("linux"):
+            available = re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())
+            if available and int(available.group(1)) < 384 * 1024:
+                return "low-memory"
+        pins = browser_pins(name, family, env)
+        if urlsplit(DIRECT_SERVICES[name]).hostname not in pins:
+            return "no-family"
+        rules = ["MAP " + host + " " + ip for host, ip in pins.items()] + ["MAP * ~NOTFOUND"]
+        with tempfile.TemporaryDirectory(dir=env["TMPDIR"], prefix="browser-") as directory:
+            args = [sys.executable, "-I", "-c", _BROWSER_EXEC, binary, "--headless", "--remote-debugging-pipe",
+                    "--user-data-dir=" + directory + "/profile", "--no-first-run", "--disable-background-networking",
+                    "--disable-extensions", "--disable-sync", "--disable-gpu", "--disable-dev-shm-usage",
+                    "--disable-quic", "--js-flags=--jitless", "--lang=en-US",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    "--host-resolver-rules=" + ",".join(rules), "--proxy-server=http://blocked.invalid:443",
+                    "--proxy-bypass-list=<-loopback>;" + ";".join(pins), "about:blank"]
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  start_new_session=True, cwd=directory,
+                                  env={**env, "HOME": directory, "TMPDIR": directory}) as process:
+                try:
+                    return inspect_browser(process, name, time.monotonic() + 17)
+                finally:
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+    except TimeoutError:
+        return "timeout"
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+        return "error"
+    finally:
+        _browser_lock.release()
+
+
+def assess_service(name, family, env, root, event, deep):
+    observation = probe_service(name, family, env, root, event)
+    if name not in AI_APIS or observation["status"] not in ("unknown", "challenge", "denied") or cancelled():
+        return observation
+    observation = {**observation, **api_signal(name, family, env, root)}
+    if deep is True and not cancelled():
+        observation["browser"] = browser_check(name, family, env)
+    return observation
+
+
 def ai_verdict(name, observation, hint, issues):
     """Keep the direct result in evidence. Derive a separate, compact card verdict."""
     check = dict(observation)
@@ -1162,7 +1395,16 @@ def ai_verdict(name, observation, hint, issues):
     if policy:
         check.update(policy=policy, policyDate=AI_POLICY_DATE)
     status = check["status"]
+    browser = check.get("browser")
+    if name in AI_APIS and status in ("unknown", "challenge", "denied"):
+        if browser in ("restricted", "rate-limited"):
+            status = browser
+        elif browser in ("login", "composer"):
+            status = "reachable"
+        elif check.get("api") == "auth-required" and status != "denied":
+            status = "api-reachable"
     issue = {
+        "api-reachable": "仅确认接口可达，未确认网页权限",
         "failed": "检测失败", "rate-limited": "请求限流", "unavailable": "服务异常",
         "denied": "拒绝探测请求", "challenge": "需要浏览器验证，未确认解锁", "unknown": "未确认网页状态",
     }.get(status)
@@ -1170,7 +1412,7 @@ def ai_verdict(name, observation, hint, issues):
         issues.append(name + " " + issue)
     if check.get("rule") == "gemini-conflict":
         issues.append("Gemini 功能标记不一致")
-    if status in ("reachable", "unlocked", "challenge", "region", "unknown"):
+    if status in ("reachable", "unlocked", "challenge", "region", "unknown", "api-reachable"):
         if policy == "unlisted":
             if status in ("reachable", "unlocked"):
                 issues.append(name + " 网页信号与支持地区列表不一致")
@@ -1506,7 +1748,7 @@ def media_result(report, output, issues, direct=None):
             **({"mediaEvidence": evidence} if evidence else {})}
 
 
-def home_diagnostics(kind, family):
+def home_diagnostics(kind, family, browser_check=False, ai_review=True):
     if kind not in HOME_DIAGNOSTIC_OPERATIONS or family not in ("4", "6"):
         raise ValueError("主页检测类型或地址族无效")
     failed = {"kind": kind, "state": "failed"}
@@ -1526,7 +1768,9 @@ def home_diagnostics(kind, family):
             # script within the same task deadline, with bounded concurrency.
             with ThreadPoolExecutor(max_workers=3) as pool:
                 event = getattr(_task_local, "cancel", None)
-                jobs = {name: pool.submit(probe_service, name, family, env, root, event)
+                # Older controllers reject the extra evidence fields.
+                jobs = {name: (pool.submit(assess_service, name, family, env, root, event, browser_check) if ai_review
+                               else pool.submit(probe_service, name, family, env, root, event))
                         for name in DIRECT_SERVICES if not cancelled()}
                 script = root / "region.sh"
                 if cancelled():
@@ -1552,7 +1796,8 @@ def measure(job):
     if not isinstance(options, dict):
         raise ValueError("测量参数无效")
     if job["operation"] in HOME_DIAGNOSTIC_OPERATIONS:
-        return home_diagnostics(job["operation"], options.get("family"))
+        return home_diagnostics(job["operation"], options.get("family"), options.get("browserCheck") is True,
+                                options.get("aiReview") is True)
     if options.get("reportVersion") == 3 and job["operation"] in {"benchmark", "iperf-speed", "route"}:
         address = resolve_ip(job["target"], options)
         ip = ipaddress.ip_address(address)

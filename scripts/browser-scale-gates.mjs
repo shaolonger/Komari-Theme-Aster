@@ -107,7 +107,7 @@ function cardProjection(value, stamp) {
 }
 const reportRequire = createRequire(import.meta.url);
 const { ENDPOINTS: reportEndpoints, PRESETS: reportPresets, VERSION: reportCatalogVersion } = reportRequire('../network-observatory/plugin/src/report-catalog.js');
-const reportCapabilities = {schema:3,features:['rounds','latency-samples','full-mtr','speed-intervals','bgp-rpki','home-diagnostics','home-diagnostic-display','home-ip-capability','home-ip-capability-default','suite-history'],modules:['routes','tcp-quality','tcpquality-full','nodequality-full','china-speed','international','idc','international-speed','bgp','ip-quality','media-unlock'],maxTargetsPerRound:250,retention:{detailDays:7,summaryDays:90}};
+const reportCapabilities = {schema:3,features:['rounds','latency-samples','full-mtr','speed-intervals','bgp-rpki','home-diagnostics','home-diagnostic-display','home-ip-capability','home-ip-capability-default','browser-check','suite-history'],modules:['routes','tcp-quality','tcpquality-full','nodequality-full','china-speed','international','idc','international-speed','bgp','ip-quality','media-unlock'],maxTargetsPerRound:250,retention:{detailDays:7,summaryDays:90}};
 let reportSavedSuite = null;
 let reportPlanRuns = [];
 const reportRoundData = Object.fromEntries(reportCapabilities.modules.map(module => {
@@ -117,11 +117,11 @@ const reportRoundData = Object.fromEntries(reportCapabilities.modules.map(module
    const slots = ['4','6'].map(family=>({id:module+family,jobId:'job-'+family,target:'localhost',direction:'VPS 公网出口',source:{provider:'runner'},endpoint:null,options:{family},state:family==='4'?'ok':'failed',missingReason:''}));
    const streaming = {
      services: { Netflix: {status:'unlocked',region:'US',mode:'dns'}, Youtube: {status:'blocked'}, Reddit: {status:'blocked'}, ChatGPT: {status:'unlocked',region:'US',mode:'native'},
-       Claude:{status:'region-supported',region:'US'}, Gemini:{status:'region',region:'US'}, Meta:{status:'unlocked',region:'JP',mode:'native'},
+       Claude:{status:'api-reachable',region:'US'}, Gemini:{status:'region',region:'US'}, Meta:{status:'unlocked',region:'JP',mode:'native'},
        MetaAI:{status:'denied'}, Spotify:{status:'unlocked',region:'HK',mode:'dns'}, InstagramAudio:{status:'unlocked',region:'JP',mode:'native'} },
      mediaEvidence: {
        Meta:{mihomoQuality:{status:'unlocked',region:'JP',mode:'native'}},
-       MetaAI:{service:{status:'denied'}}, Claude:{service:{status:'challenge',region:'US',rule:'cf-header',httpStatus:403,
+       MetaAI:{service:{status:'denied'}}, Claude:{service:{status:'challenge',region:'US',rule:'cf-header',httpStatus:403,api:'auth-required',apiHttpStatus:401,browser:'challenge',
          regionSource:'claude-trace',policy:'supported',policyDate:'2026-12-13'}},
        Gemini: {service:{status:'unknown'},regionRestriction:{status:'region',region:'US'}},
        Youtube: {ipQuality:{status:'blocked'},regionRestriction:{status:'blocked',region:'CN'}},
@@ -556,7 +556,7 @@ const server = createServer(async (request, response) => {
   if (fixture.reports && url.pathname.startsWith('/api/aster-network-observatory/v3/')) {
     const suffix=url.pathname.slice('/api/aster-network-observatory/v3/'.length);
     if(suffix==='capabilities')return sendJson(response,reportCapabilities);
-    if(suffix==='catalog')return sendJson(response,{...reportCapabilities,catalogVersion:reportCatalogVersion,endpoints:reportEndpoints,presets:reportPresets,suites:fixture.planCards?Array.from({length:7},(_,i)=>({id:'plan-'+i,name:['测速-v4','测速-v6','国际线路','大陆线路-v4','大陆线路-v6','TcpQuality','NodeQuality'][i],clients:i===3?[]:['node-0'],groups:i===3?['Group 0']:[],inherit:true,enabled:i!==6,trafficAccepted:true,modules:[reportRoundData.international.parameters],catalogVersion:reportCatalogVersion})):fixture.reportSuites??(reportSavedSuite?[reportSavedSuite]:[]),revision:0,inventory:nodeList(fixture.nodes).map(n=>({uuid:n.uuid,name:n.name,group:n.group||'',ip:'8.8.8.8',publicVisible:true})),timezones:['Asia/Shanghai','America/Los_Angeles'],probes:[],homeRouteNodes,homeRouteDisplay,homeRouteLabelMode,homeRouteShowDetails,homeSpeedNodes,homeSpeedDisplay,homeSpeedShowDetails,homeDiagnosticNodes:fixture.homeDiagnosticNodes,homeDiagnosticDisplay:fixture.homeDiagnosticDisplay,ipCapabilityExpanded:fixture.ipCapabilityExpanded});
+    if(suffix==='catalog')return sendJson(response,{...reportCapabilities,catalogVersion:reportCatalogVersion,endpoints:reportEndpoints,presets:reportPresets,suites:fixture.planCards?Array.from({length:7},(_,i)=>({id:'plan-'+i,name:['测速-v4','测速-v6','国际线路','大陆线路-v4','大陆线路-v6','TcpQuality','NodeQuality'][i],clients:i===3?[]:['node-0'],groups:i===3?['Group 0']:[],inherit:true,enabled:i!==6,trafficAccepted:true,modules:[reportRoundData.international.parameters],catalogVersion:reportCatalogVersion})):fixture.reportSuites??(reportSavedSuite?[reportSavedSuite]:[]),revision:0,inventory:nodeList(fixture.nodes).map(n=>({uuid:n.uuid,name:n.name,group:n.group||'',ip:'8.8.8.8',publicVisible:true})),timezones:['Asia/Shanghai','America/Los_Angeles'],probes:[],homeRouteNodes,homeRouteDisplay,homeRouteLabelMode,homeRouteShowDetails,homeSpeedNodes,homeSpeedDisplay,homeSpeedShowDetails,homeDiagnosticNodes:fixture.homeDiagnosticNodes,homeDiagnosticDisplay:fixture.homeDiagnosticDisplay,ipCapabilityExpanded:fixture.ipCapabilityExpanded,browserCheckNodes:fixture.browserCheckNodes,browserCheckSupport:{'node-0':true,'node-1':false}});
     if(/^nodes\/[^/]+\/(?:rounds|history-summary)$/.test(suffix)){
       const module=url.searchParams.get('module'), suite=url.searchParams.get('suite'), r=fixtureReportRound(module);
       if (fixture.planCards && suite && r) r.suiteId=suite;
@@ -581,6 +581,10 @@ const server = createServer(async (request, response) => {
     }
     if(suffix==='home-routes' && request.method==='PUT'){homeRouteNodes=body.nodeUuids;homeRouteDisplay=body.display;homeRouteLabelMode=body.labelMode??homeRouteLabelMode;homeRouteShowDetails=body.showDetails??homeRouteShowDetails;return sendJson(response,{revision:0});}
     if(suffix==='home-speeds' && request.method==='PUT'){homeSpeedNodes=body.nodeUuids;homeSpeedDisplay=body.display;homeSpeedShowDetails=body.showDetails??homeSpeedShowDetails;return sendJson(response,{revision:0});}
+    if(suffix==='browser-check' && request.method==='PUT'){
+      fixture.browserCheckNodes=body.nodeUuids;
+      return sendJson(response,{revision:0});
+    }
     if(suffix==='home-diagnostics' && request.method==='PUT'){
       for (const section of body.section === 'ip-capability' ? ['ip-quality','media-unlock'] : [body.section]) {
         (fixture.homeDiagnosticNodes??={})[section]=body.nodeUuids;
@@ -1558,8 +1562,8 @@ try {
     const report = document.querySelector('[aria-label="流媒体和 AI 解锁"]');
     const badge = report.querySelector('.network-badge[data-state="blocked"]');
     const evidence = document.querySelector('[aria-label="解锁判定依据"]');
-    if(!['Claude地区支持US','Gemini仅地区US','Meta解锁JP原生','Meta AI请求被拒','Spotify解锁HKDNS','IGAudio解锁JP原生'].every(s=>report.textContent.includes(s)) ||
-       !['Claude服务直接检测需验证US','HTTP 403','Cloudflare 验证响应头','2026-12-13','综合判断为「地区支持」'].every(s=>evidence.textContent.includes(s)) ||
+    if(!['Claude接口可达US','Gemini仅地区US','Meta解锁JP原生','Meta AI请求被拒','Spotify解锁HKDNS','IGAudio解锁JP原生'].every(s=>report.textContent.includes(s)) ||
+       !['Claude服务直接检测需验证US','HTTP 403','Cloudflare 验证响应头','2026-12-13','综合判断为「接口可达」','匿名接口 HTTP 401','浏览器 · 仍需人工验证'].every(s=>evidence.textContent.includes(s)) ||
        !document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('MetamihomoQ/IPQuality解锁JP原生') ||
        !document.querySelector('[aria-label="解锁判定依据"]').textContent.includes('Gemini服务直接检测未能确认')) return false;
     return badge?.textContent === '中国' && badge.closest('tr').textContent === 'YouTube中国CN—' &&

@@ -3,6 +3,18 @@ import { diagnosticNodesSchema, mediaEvidenceSchema, mediaServicesSchema } from 
 import { mediaCheckDetails, mediaStatuses, mediaTooltip } from "@/services/mediaPresentation";
 
 describe("AI availability evidence", () => {
+  it("separates the web challenge, anonymous API and browser observation", () => {
+    const check = { status: "challenge", rule: "meta-challenge", httpStatus: 403, api: "auth-required",
+      apiHttpStatus: 401, browser: "missing" };
+    const row = mediaServicesSchema.parse({ MetaAI: { status: "api-reachable", check } }).MetaAI;
+    const tooltip = mediaTooltip("MetaAI", row);
+    for (const part of ["接口可达", "需验证", "HTTP 403", "匿名接口 HTTP 401", "未找到 Chromium"]) {
+      expect(tooltip).toContain(part);
+    }
+    expect(tooltip).not.toContain("解锁");
+    expect(mediaEvidenceSchema.safeParse({ MetaAI: { service: { ...check, browser: "HTML" } } }).success).toBe(false);
+  });
+
   it("keeps a challenge visible alongside the regional verdict on the right family", () => {
     const check = { status: "challenge", httpStatus: 403, rule: "cf-header", regionSource: "claude-trace",
       policy: "supported", policyDate: "2026-12-13" };

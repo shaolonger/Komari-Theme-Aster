@@ -122,7 +122,7 @@ function MediaUnlock({ snapshot, family, timeZone }: {
             const status = row?.status ?? "unknown";
             const tone = ["unlocked", "reachable"].includes(status) ? "good" : ["blocked", "restricted"].includes(status) ? "bad"
               : ["partial", "challenge", "denied", "conditional", "rate-limited"].includes(status) ? "warn"
-              : ["region", "region-supported"].includes(status) ? "info" : "neutral";
+              : ["region", "region-supported", "api-reachable"].includes(status) ? "info" : "neutral";
             return <li key={metaCell ? "meta" : key} title={mediaTooltip(key, row)}>
               {metaCell && both ? <strong><button type="button" className="crystal-meta-switch"
                 aria-label={`当前为 ${label}，切换至 ${showAI ? "Meta" : "Meta AI"}`}

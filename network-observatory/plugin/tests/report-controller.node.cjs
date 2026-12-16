@@ -121,6 +121,45 @@ test("installed version and IP diagnostics readiness are independent", async () 
     assert.ok((await f.invoke("GET", client + "/poll", {}, false, true)).body.task);
   } finally { f.close(); }
 });
+test("browser review is admin opt-in per node and is checked at dispatch", async () => {
+  const f = await fixture(undefined, [A, B]);
+  try {
+    const catalog = async () => (await f.invoke("GET", v3 + "/catalog")).body;
+    const save = (nodeUuids, revision, admin = true) => f.invoke("PUT", v3 + "/browser-check", { nodeUuids, revision }, admin);
+    const worker = id => v2 + "/workers/node/" + id;
+    const poll = async id => (await f.invoke("GET", worker(id) + "/poll", {}, false, true)).body.task;
+    for (const id of [A, B]) {
+      const features = ["report-v3", "media-unlock", "browser-check"];
+      if (id === A) features.push("browser-ready");
+      assert.equal((await f.invoke("POST", worker(id) + "/heartbeat", { version: "1.18.0", tools: [], features }, false, true)).status, 200);
+    }
+    assert.deepEqual((await catalog()).browserCheckNodes, []);
+    assert.deepEqual((await catalog()).browserCheckSupport, { [A]: true, [B]: false });
+    assert.equal((await save([A], 0, false)).status, 403);
+    assert.equal((await save([crypto.randomUUID()], 0)).status, 400);
+    const suite = await f.invoke("POST", v3 + "/suites", {
+      revision: 0, clients: [A, B], modules: [{ module: "media-unlock", family: "auto" }],
+    });
+    assert.equal(suite.status, 200);
+    const start = await f.invoke("POST", v3 + "/suites/" + suite.body.suite.id + "/run");
+    assert.equal(start.status, 202);
+    assert.equal((await save([A], 0)).status, 409);
+    const revision = (await catalog()).revision;
+    assert.equal((await save([A, A], revision)).status, 200);
+    assert.deepEqual((await catalog()).browserCheckNodes, [A]);
+    const first = await poll(A);
+    assert.equal(first.options.aiReview, true);
+    assert.equal(first.options.browserCheck, true);
+    assert.equal((await poll(B)).options.browserCheck, false);
+    assert.equal((await f.invoke("POST", worker(A) + "/result", { id: first.id, data: {
+      kind: "media-unlock", state: "partial", services: { MetaAI: { status: "restricted" } },
+      mediaEvidence: { MetaAI: { service: { status: "challenge", rule: "meta-challenge", browser: "restricted" } } },
+    } }, false, true)).status, 200);
+    assert.equal((await save([], revision + 1)).status, 200);
+    assert.equal((await poll(A)).options.browserCheck, false);
+    assert.equal((await f.invoke("GET", v3 + "/public/routes", {}, false)).body.browserCheckNodes, undefined);
+  } finally { f.close(); }
+});
 test("homepage diagnostics schedule both address families and publish only selected snapshots", async () => {
   const f = await fixture(undefined, [A, B], undefined, [A]);
   try {
@@ -160,11 +199,12 @@ test("homepage diagnostics schedule both address families and publish only selec
             ipMode: task.options.family === "6" ? "lite" : "full", dbIpScore: "0",
             ipLocation: task.options.family === "6" ? { used: "JP" } : { used: "US", registered: "GB" } }
         : { kind: task.operation, state: "partial", services: { Netflix: { status: "unlocked", region: "JP", mode: "dns" }, Youtube: { status: "blocked" },
-              Claude: { status: "region-supported", region: "US" }, Gemini: { status: "region", region: "US" }, MetaAI: { status: "denied" },
+              Claude: { status: "api-reachable", region: "US" }, Gemini: { status: "region", region: "US" }, MetaAI: { status: "denied" },
               Meta: { status: "unlocked", region: "JP", mode: "native" },
               Spotify: { status: "unlocked", region: "JP", mode: "dns" }, InstagramAudio: { status: "unlocked", region: "JP", mode: "native" } },
             mediaEvidence: { Netflix: { ipQuality: { status: "unlocked", region: "JP", mode: "dns" }, regionRestriction: { status: "partial", region: "JP" } },
               Claude: { service: { status: "challenge", rule: "cf-header", httpStatus: 403, region: "US",
+                api: "auth-required", apiHttpStatus: 401, browser: "challenge",
                 regionSource: "claude-trace", policy: "supported", policyDate: "2026-12-13" } },
               Gemini: { service: { status: "unknown" }, regionRestriction: { status: "region", region: "US" } },
               Meta: { mihomoQuality: { status: "unlocked", region: "JP", mode: "native" } },
@@ -178,7 +218,8 @@ test("homepage diagnostics schedule both address families and publish only selec
       }
       if (task.operation === "media-unlock") {
         for (const invalid of [{ body: "page" }, { cookie: "private" }, { httpStatus: 900 }, { rule: "meta-app" },
-          { policy: "workspace" }, { regionSource: "192.0.2.5" }, { policyDate: "yesterday" }]) {
+          { policy: "workspace" }, { regionSource: "192.0.2.5" }, { policyDate: "yesterday" },
+          { browser: "arbitrary text" }, { api: "unlocked" }, { apiHttpStatus: 200 }]) {
           const service = { ...data.mediaEvidence.Claude.service, ...invalid };
           assert.equal((await post("/result", { id: task.id, data: { ...data, mediaEvidence: { Claude: { service } } } })).status, 400);
         }
@@ -208,8 +249,9 @@ test("homepage diagnostics schedule both address families and publish only selec
     assert.equal((await read())[A]["media-unlock"]["6"].services.Youtube.region, "CN");
     const extra = (await read())[A]["media-unlock"]["6"].services;
     assert.deepEqual([extra.Claude.status, extra.Claude.region, extra.Gemini.region, extra.MetaAI.status, extra.Meta.mode, extra.Spotify.mode, extra.InstagramAudio.status],
-      ["region-supported", "US", "US", "denied", "native", "dns", "unlocked"]);
+      ["api-reachable", "US", "US", "denied", "native", "dns", "unlocked"]);
     assert.deepEqual(extra.Claude.check, { status: "challenge", rule: "cf-header", httpStatus: 403,
+      api: "auth-required", apiHttpStatus: 401, browser: "challenge",
       regionSource: "claude-trace", policy: "supported", policyDate: "2026-12-13" });
     assert.equal(extra.Gemini.check, undefined);
     assert.equal((await read())[A]["media-unlock"]["6"].mediaEvidence, undefined);
@@ -217,7 +259,7 @@ test("homepage diagnostics schedule both address families and publish only selec
     const mediaRound = (await f.invoke("GET", v3 + "/nodes/" + A + "/rounds/" + media.id)).body;
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.ChatGPT.regionRestriction.status, "unknown");
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.Gemini.service.status, "unknown");
-    assert.equal(mediaRound.slots[0].metrics.services.Claude.status, "region-supported");
+    assert.equal(mediaRound.slots[0].metrics.services.Claude.status, "api-reachable");
     assert.deepEqual(mediaRound.slots[0].metrics.mediaEvidence.Claude.service, { ...extra.Claude.check, region: "US" });
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.Meta.mihomoQuality.region, "JP");
     assert.equal(mediaRound.slots[0].metrics.mediaEvidence.MetaAI.service.status, "denied");

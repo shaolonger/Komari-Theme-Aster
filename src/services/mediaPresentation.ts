@@ -21,8 +21,17 @@ const mediaRules = {
 } as const satisfies Record<NonNullable<MediaCheck["rule"]>, string>;
 const regionSources = { "claude-trace": "Claude 同地址族入口", page: "服务页面", "region-restriction": "RegionRestrictionCheck" };
 const policies = { supported: "官方支持该地区", unlisted: "未列入官方支持地区", workspace: "仅限 Workspace", subregion: "部分地区例外" };
+const apiSignals = { failed: "请求失败", unconfirmed: "未获得明确的认证响应", "auth-required": "服务要求身份认证" };
+const browserSignals = {
+  restricted: "页面明确限制地区", "rate-limited": "页面提示限流", challenge: "仍需人工验证",
+  composer: "已显示对话输入框", login: "已显示登录入口", unknown: "未识别到明确页面",
+  error: "启动或加载失败，请检查浏览器及沙箱环境", timeout: "检测超时",
+  "low-memory": "可用内存不足，已跳过", missing: "未找到 Chromium 或 Chrome",
+  "no-family": "未解析到同地址族的公网地址，已跳过",
+} satisfies Record<NonNullable<MediaCheck["browser"]>, string>;
 
 export const mediaStatuses = { unlocked: "解锁", blocked: "屏蔽", partial: "部分解锁", unsupported: "不支持",
+  "api-reachable": "接口可达",
   region: "仅地区", reachable: "可访问", challenge: "需验证", denied: "请求被拒", "region-supported": "地区支持",
   restricted: "地区受限", conditional: "有条件", "rate-limited": "请求限流", unavailable: "服务异常", failed: "检测失败", unknown: "未知",
 } as const satisfies Record<MediaCheck["status"], string>;
@@ -31,6 +40,8 @@ export function mediaCheckDetails(check: MediaCheck, region = check.region) {
   return [
     check.httpStatus && `HTTP ${check.httpStatus}`,
     check.rule && mediaRules[check.rule],
+    check.api && `匿名接口${check.apiHttpStatus ? " HTTP " + check.apiHttpStatus : ""} · ${apiSignals[check.api]}`,
+    check.browser && `浏览器 · ${browserSignals[check.browser]}`,
     region && check.regionSource && `${regionSources[check.regionSource]}识别为 ${region}（${regionLabel(region)}）`,
     check.policy && `${policies[check.policy]}${check.policyDate ? `（名单更新于 ${check.policyDate}）` : ""}`,
   ].filter(Boolean).join(" · ");

@@ -258,7 +258,7 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
         AmazonPrimeVideo: { status: "unlocked", mode: "native" },
         Reddit: { status: "blocked" },
         ChatGPT: { status: "unsupported", region: "TW", mode: "dns" },
-        Claude: { status: "region-supported", region: "US", check: { status: "challenge", rule: "cf-header", httpStatus: 403,
+        Claude: { status: "api-reachable", region: "US", check: { status: "challenge", rule: "cf-header", httpStatus: 403, api: "auth-required", apiHttpStatus: 401, browser: "challenge",
           regionSource: "claude-trace", policy: "supported", policyDate: "2026-12-13" } },
         Gemini: { status: "unlocked", region: "US", mode:"native" },
         Meta: { status: "unlocked", region: "JP", mode: "native" }, MetaAI: { status: "challenge" },
@@ -285,8 +285,8 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
       !ip.querySelector('.crystal-diagnostic-header svg') && ip.querySelectorAll('.crystal-family-tabs').length===1 &&
       ip.querySelector('.crystal-ip-type').textContent === '原生IP' &&
       document.querySelector(${JSON.stringify(otherIp)}).querySelector('.crystal-ip-type').textContent === '广播IP' &&
-      unlock.textContent.includes('Claude地区支持US') && unlock.textContent.includes('Meta解锁JP原生') &&
-      unlock.querySelector('li[title*="需验证"][title*="HTTP 403"][title*="官方支持该地区"] [data-tone="info"]') &&
+      unlock.textContent.includes('Claude接口可达US') && unlock.textContent.includes('Meta解锁JP原生') &&
+      unlock.querySelector('li[title*="需验证"][title*="HTTP 403"][title*="HTTP 401"][title*="仍需人工验证"][title*="官方支持该地区"] [data-tone="info"]') &&
       unlock.textContent.includes('Spotify解锁USDNS') && unlock.textContent.includes('IGAudio解锁JP原生') &&
       ip.textContent.includes('机房') && ip.querySelector('table tbody').rows.length === 2 &&
       ip.querySelector('.crystal-risk').textContent.includes('Scamalytics63高风险') &&
@@ -518,6 +518,20 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   setFixture({ planCards: true, homeDiagnosticNodes: { "ip-quality": ["node-0"], "media-unlock": ["node-1"] }, homeDiagnosticDisplay: { "ip-quality": false } });
   await cdp.call("Page.navigate", { url: `${origin}/?view=theme-manage&section=network&panel=traffic-reset` });
   await waitFor("#network-ip-capability .report-checkbox input:checked");
+  const browserPanel = "#network-browser-check";
+  const browserNode = browserPanel + " .home-speeds-publish-nodes label:first-child input";
+  await waitFor(browserNode);
+  failGate(await cdp.value(`!document.querySelector('#network-browser-check input:checked') &&
+    document.querySelector('#network-browser-check').textContent.includes('已发现浏览器')`), "Browser opt-in must default to off");
+  await click(browserNode);
+  await click(browserPanel + " .network-actions button:last-child");
+  await waitUntil(cdp, "document.querySelector('#network-browser-check [role=status]')?.textContent.includes('已保存')", 3000);
+  await cdp.call("Page.navigate", { url: `${origin}/?view=theme-manage&section=network&panel=browser-check` });
+  await waitFor(browserNode + ":checked");
+  failGate(await cdp.value("document.querySelectorAll('#network-browser-check input:checked').length === 1"), "Browser selection leaked across VPS");
+  await click(browserPanel + " .network-actions button:first-child");
+  await click(browserPanel + " .network-actions button:last-child");
+  await waitUntil(cdp, "document.querySelector('#network-browser-check [role=status]')?.textContent.includes('已保存') && !document.querySelector('#network-browser-check input:checked')", 3000);
   const defaultToggle = '#network-ip-capability .report-checkbox + .report-checkbox input';
   await waitFor(`${defaultToggle}:checked`);
   await waitFor('.report-saved-plan[data-selected="false"]');

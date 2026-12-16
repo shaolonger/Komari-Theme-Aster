@@ -76,7 +76,8 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
           <summary>查看各来源的判定依据</summary>
           {Object.values(evidence).some(item => item?.service) && <p className="report-caption">
             Meta 社交服务与 Meta AI 分开检测。「地区支持」仅说明地区在官方名单内，「可访问」表示已识别到网页入口。
-            AI 网页检测未登录账号，也未验证实际对话权限。Spotify 检查注册市场，IGAudio 检查公开样本的音乐是否静音。
+            「接口可达」表示匿名请求收到了服务的认证要求。浏览器仅检查渲染后的页面，未登录账号或验证实际对话权限。
+            Spotify 检查注册市场，IGAudio 检查公开样本的音乐是否静音。
           </p>}
           <div className="report-table-scroll">
             <table aria-label="解锁判定依据">
