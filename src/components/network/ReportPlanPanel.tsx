@@ -535,17 +535,21 @@ export function ReportPlanPanel({
       )}
       {step === 2 && (
         <>
-          {current.modules.map((mod) => (
+          {current.modules.map((mod) => {
+            const preset = catalog.presets.find(p => p.id === mod.preset);
+            // Older plugins only support rule sets on full and diagnostic modules.
+            const supportsRules = preset?.ruleIntervals || ["tcpquality-full", "nodequality-full"].includes(mod.module) || isDiagnostic(mod.module);
+            return (
             <section className="report-plan-module" key={mod.module}>
               <NetworkSectionHeading
                 icon={Timer}
-                title={
-                  catalog.presets.find((p) => p.id === mod.preset)?.name ||
-                  mod.module
-                }
-                description="各模块独立调度；测速不会随延迟测试的频率触发。"
+                title={preset?.name || mod.module}
+                description={preset?.id === "china-public"
+                  ? "每次全速测速均会消耗流量。多条规则会累计执行，建议在保存前预览每日用量。"
+                  : "各模块独立调度，测速不会随延迟测试的频率触发。"}
               />
-              {["tcpquality-full", "nodequality-full"].includes(mod.module) || isDiagnostic(mod.module) ? <FullScheduleEditor key={mod.module} timing={mod.timing} timezones={catalog.timezones} onChange={timing => moduleChange(mod.module, { timing })} /> : <>
+              {supportsRules ? <FullScheduleEditor timing={mod.timing} timezones={catalog.timezones}
+                intervals={preset?.ruleIntervals} onChange={timing => moduleChange(mod.module, { timing })} /> : <>
               <label>
                 执行方式
                 <select
@@ -561,7 +565,7 @@ export function ReportPlanPanel({
                             }
                           : {
                               type: "interval",
-                              minutes: ["tcpquality-full", "nodequality-full"].includes(mod.module) ? 1440 : mod.module.endsWith("speed")
+                              minutes: mod.module.endsWith("speed")
                                 ? 1440
                                 : mod.module === "routes" ||
                                     mod.module === "bgp"
@@ -589,7 +593,7 @@ export function ReportPlanPanel({
                       })
                     }
                   >
-                    {(["tcpquality-full", "nodequality-full"].includes(mod.module) ? [60, 120, 180, 240, 360, 480, 720, 1440] : mod.module.endsWith("speed")
+                    {(mod.module.endsWith("speed")
                       ? [1440]
                       : mod.module === "bgp"
                         ? [60, 360, 720, 1440]
@@ -660,7 +664,8 @@ export function ReportPlanPanel({
               ) : null}
               </>}
             </section>
-          ))}
+            );
+          })}
         </>
       )}
       {step === 3 && (

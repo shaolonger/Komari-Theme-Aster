@@ -1318,6 +1318,73 @@ test('NodeQuality plans, validates, persists and replays a complete report indep
  } finally { f.close(); }
 });
 
+test("Tai'er, international complete and mainland routes preview, save, edit and dispatch mixed schedules", async () => {
+  const originalNow = Date.now, base = Date.parse("2026-10-28T00:00:00Z"), hour = 3600000;
+  let now = base;
+  Date.now = () => now;
+  const f = await fixture();
+  try {
+    const timezone = "Asia/Shanghai";
+    const timing = { type: "rules", rules: [
+      { type: "interval", minutes: 120 },
+      { type: "daily", times: ["09:00", "10:00"], timezone },
+      { type: "every-days", days: 2, startDate: "2026-10-28", time: "09:00", timezone },
+      { type: "weekly", weekdays: [3], time: "09:00", timezone },
+    ] };
+    const modules = [
+      { module: "china-speed", preset: "china-public", timing },
+      { module: "international", preset: "international-complete", timing },
+      { module: "routes", preset: "china-routes", timing, publicSources: false },
+    ];
+    const draft = { revision: 0, clients: [A], trafficAccepted: true, modules };
+    const preview = await f.invoke("POST", v3 + "/preview", draft);
+    assert.equal(preview.status, 200);
+    const node = preview.body.nodes[0];
+    assert.equal(node.capacity.speedSecondsPerDay, (12 + 2 + 1/2 + 1/7) * 9 * 2 * 12);
+    assert.deepEqual(node.modules.map(m => m.nextAt), Array(3).fill(base + hour));
+    const saved = await f.invoke("POST", v3 + "/suites", draft);
+    assert.equal(saved.status, 200, JSON.stringify(saved.body.error));
+    now += 5 * 60000;
+    const restarted = await fixture(f.root);
+    const catalog = (await restarted.invoke("GET", v3 + "/catalog")).body;
+    const suite = catalog.suites[0];
+    for (const mod of suite.modules) {
+      assert.ok(catalog.presets.find(p => p.id === mod.preset).ruleIntervals.includes(120));
+      assert.equal(mod.timing.rules[0].anchor, base);
+      assert.deepEqual(mod.timing.rules.slice(1), timing.rules.slice(1));
+    }
+    const edited = await restarted.invoke("POST", v3 + "/suites", { ...suite, name: "组合计划", revision: catalog.revision });
+    assert.equal(edited.status, 200);
+    assert.equal(edited.body.suite.modules[0].timing.rules[0].anchor, base);
+    now = base + hour;
+    await restarted.c.tick();
+    const state = restarted.c.read();
+    assert.deepEqual(state.reportDispatch.map(w => w.module), modules.map(m => m.module));
+    assert.deepEqual(state.reportSuites[0].modules.map(m => m.nextAt), Array(3).fill(base + 2 * hour));
+    restarted.c.roundController.dispatchStep(state, { maxSteps: 4, maxMs: 3000 });
+    assert.equal(state.reportDispatch.length, 0);
+    for (const { module } of modules) {
+      const rounds = restarted.c.roundController.store.list(A, module).rounds;
+      assert.equal(rounds.length, 1);
+      assert.equal(Date.parse(rounds[0].plannedAt), now);
+    }
+  } finally { Date.now = originalNow; f.close(); }
+});
+
+test("frequent public-speed rules still require confirmation and respect the speed capacity", async () => {
+  const f = await fixture();
+  try {
+    const draft = { clients: [A], revision: 0, modules: [{ module: "china-speed", preset: "china-public",
+      timing: { type: "rules", rules: [{ type: "interval", minutes: 60 }] } }] };
+    assert.equal((await f.invoke("POST", v3 + "/suites", draft)).status, 400);
+    draft.trafficAccepted = true;
+    assert.equal((await f.invoke("POST", v3 + "/preview", draft)).body.exceedsCapacity, false);
+    draft.modules[0].seconds = 20;
+    assert.equal((await f.invoke("POST", v3 + "/preview", draft)).body.exceedsCapacity, true);
+    assert.match((await f.invoke("POST", v3 + "/suites", draft)).body.error, /累计计划超过采集容量/);
+  } finally { f.close(); }
+});
+
 test('multiple complete-test schedule rules persist and preserve independently anchored next runs', async () => {
  const originalNow=Date.now; let now=Date.parse('2026-10-28T00:00:00Z'); Date.now=()=>now;
  const f=await fixture();

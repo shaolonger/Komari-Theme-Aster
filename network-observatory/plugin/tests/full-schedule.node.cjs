@@ -1,8 +1,40 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { timing, next } = require('../src/native-model.js');
+const { normalizeSuite } = require('../src/report-model.js');
+const { PRESETS } = require('../src/report-catalog.js');
 const timestamp = value => Date.parse(value);
 const days = (days, date, time, timezone = 'Asia/Shanghai') => ({type:'every-days',days,startDate:date,time,timezone});
+
+test('full scheduling is granted by the trusted preset, not its shared module or request fields', () => {
+ const plan = (id, schedule, trafficAccepted = true) => normalizeSuite({
+  clients: ['c388e74d-a922-4ae1-bd10-1fb30e2e53de'], trafficAccepted,
+  modules: [{module: PRESETS.find(p => p.id === id).module, preset: id, timing: schedule, ruleIntervals: [1]}],
+ }).modules[0];
+ const interval = minutes => ({type:'interval', minutes});
+ const hourly = [60,120,180,240,360,480,720,1440];
+ for (const id of ['china-public','international-complete','china-routes']) {
+  const preset = PRESETS.find(p => p.id === id);
+  assert.deepEqual(preset.ruleIntervals, id === 'china-public' ? hourly : [5,15,30,...hourly]);
+  assert.deepEqual(plan(id).timing, preset.timing);
+  for (const minutes of preset.ruleIntervals) {
+   assert.deepEqual(plan(id,interval(minutes)).timing, interval(minutes));
+   const {rules} = plan(id,{type:'rules',rules:[interval(minutes)]}).timing;
+   assert.equal(rules[0].minutes,minutes);
+   assert.ok(Number.isSafeInteger(rules[0].anchor));
+  }
+  for (const rules of [[], [null], [interval(0)], [interval(1)], Array(9).fill(interval(60))])
+   assert.throws(() => plan(id,{type:'rules',rules}));
+  assert.equal(plan(id,{type:'rules',rules:hourly.map(interval)}).timing.rules.length,8);
+ }
+ const weekly = {type:'rules',rules:[{type:'weekly',weekdays:[1,4],time:'09:00',timezone:'UTC'}]};
+ assert.throws(() => plan('china-public',weekly,false), /流量/);
+ assert.throws(() => plan('china-public',{type:'rules',rules:[interval(30)]}));
+ for (const id of ['china-single','international-speed','international-basic','bgp-snapshot','tcp-quality']) {
+  assert.throws(() => plan(id,weekly),/定时规则/);
+ }
+ assert.throws(() => plan('china-single',interval(60)));
+});
 
 test('multi-rule schedules keep independent interval anchors and deduplicate coincidences', () => {
  const base = timestamp('2026-10-28T00:00:00Z');

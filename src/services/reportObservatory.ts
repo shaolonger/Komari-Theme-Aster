@@ -364,6 +364,7 @@ const catalogSchema = capabilitiesSchema.extend({
       module: moduleName,
       endpoints: z.array(z.string()),
       timing: timingSchema,
+      ruleIntervals: z.array(z.number().int().positive()).min(1).optional(),
       publicSources: z.boolean().optional(),
       traffic: z.boolean().optional(),
     }),

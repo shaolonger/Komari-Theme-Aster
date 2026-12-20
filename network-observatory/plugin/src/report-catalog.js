@@ -1,5 +1,6 @@
 const { WEBSITE_CATALOG } = require("./website-catalog.js");
 const { CATALOG } = require("./catalog.js");
+const { ruleIntervals } = require("./native-model.js");
 const VERSION = "2026-10-22.2";
 const CHECKED_AT = "2026-10-22";
 const AWS_SOURCE = "https://docs.aws.amazon.com/general/latest/gr/sts.html";
@@ -337,5 +338,5 @@ const PRESETS = [
     endpoints: [],
     timing: { type: "interval", minutes: 360 },
   },
-];
+].map(preset => ({ ...preset, ruleIntervals: ruleIntervals(preset.id) }));
 module.exports = { VERSION, CHECKED_AT, ENDPOINTS, PRESETS };
