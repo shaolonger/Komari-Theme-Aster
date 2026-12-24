@@ -181,7 +181,8 @@ function registerNativeController(ctx) {
     if (DIAGNOSTICS.includes(j.operation)) {
       const worker = s.workers[j.executor];
       if (worker.missingDiagnosticTools?.length) return "探测器缺少检测依赖：" + worker.missingDiagnosticTools.join("、");
-      if (!worker.features?.includes(j.operation)) return "当前探测器未上报此检测能力；请检查版本及 bash、curl、jq、Python 3、bc、dig";
+      if (!worker.features?.includes("stance-ip")) return "请升级 VPS 探测器至 1.19.0 或更高版本以运行 Stance 检测";
+      if (!worker.features?.includes(j.operation)) return "当前探测器未上报此检测能力，请检查 bash、curl、jq、Python 3 和 dig";
     }
     const tools = s.workers[j.executor].tools;
     if (j.operation === "website" && !tools.includes("curl"))
@@ -503,7 +504,7 @@ function registerNativeController(ctx) {
                   "full-mtr",
                   "speed-intervals",
                   "http-speed", "public-speed", "tcp-quality", "tcpquality-full", "nodequality-full",
-                  ...(role === "node" ? [...DIAGNOSTICS, "browser-check", "browser-ready"] : []),
+                  ...(role === "node" ? [...DIAGNOSTICS, "browser-check", "browser-ready", "stance-ip"] : []),
                 ].includes(f),
               )
             : [],
@@ -621,9 +622,12 @@ function registerNativeController(ctx) {
           j.startedAt = new Date().toISOString();
           task = { ...j };
           // Read the administrator's current selection at dispatch, including scheduled jobs.
-          if (j.operation === "media-unlock" && w.key === "node:" + j.nodeUuid &&
-              s.workers[w.key]?.features?.includes("browser-check")) {
-            task.options = { ...j.options, aiReview: true, browserCheck: s.browserCheckNodes?.includes(j.nodeUuid) === true };
+          if (DIAGNOSTICS.includes(j.operation)) {
+            const withMail = j.operation === "ip-quality" || Boolean(j.stanceBatch && s.jobs.some(peer =>
+              peer.operation === "ip-quality" && peer.nodeUuid === j.nodeUuid && peer.policyId === j.policyId &&
+              peer.stanceBatch === j.stanceBatch && peer.options.family === j.options.family));
+            task.options = { ...j.options, stance: true, stanceBatch: j.stanceBatch, withMail,
+              browserCheck: j.operation === "media-unlock" && s.browserCheckNodes?.includes(j.nodeUuid) === true };
           }
           if (
             j.options?.endpoint?.id &&

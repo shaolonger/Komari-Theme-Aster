@@ -1,3 +1,4 @@
+import { StanceQuality, StanceUnlock } from "@/components/network/StanceReport";
 import { memo, useId, useState, type ComponentProps } from "react";
 import { ArrowLeftRight, ChevronDown } from "lucide-react";
 import { NetworkSummary } from "@/components/aurora/AuroraNodeCard";
@@ -41,14 +42,15 @@ export const CrystalTrafficReset = memo(function CrystalTrafficReset({ uuid }: {
 
 function IpIdentity({ snapshot }: { snapshot: NonNullable<HomeDiagnosticNode["ip-quality"]>[Family] }) {
   const location = snapshot?.state === "failed" ? undefined : snapshot?.ipLocation;
-  const type = ipLocationType(location);
-  const source = snapshot?.ipMode === "lite" ? "IPinfo Lite" : "MaxMind";
+  const basic = snapshot?.stance?.basic;
+  const type = basic ? basic.isNative === undefined ? "未知" : basic.isNative ? "原生IP" : "广播IP" : ipLocationType(location);
+  const source = basic ? "Stance" : snapshot?.ipMode === "lite" ? "IPinfo Lite" : "MaxMind";
   return <>
     <span className="crystal-ip-type" data-type={type}
-      title={type === "未知" ? "注册地或使用地缺失，无法判断 IP 类型" : source + " · 按注册地与使用地是否一致判断"}>
+      title={basic ? "Stance · IP 属性" : type === "未知" ? "注册地或使用地缺失，无法判断 IP 类型" : source + " · 按注册地与使用地是否一致判断"}>
       {type}
     </span>
-    {([["注册", location?.registered], ["使用", location?.used]] as const).map(([label, code]) => (
+    {([["注册", basic ? basic.registeredCountryCode : location?.registered], ["使用", basic ? basic.countryCode : location?.used]] as const).map(([label, code]) => (
       <span className="crystal-ip-country" key={label} title={label + "地 · " + (code ? regionLabel(code) + " · " + source : "未知")}>
         <span>{label}<span className="crystal-country-suffix">地</span></span>
         <b>{code || "—"}</b>
@@ -60,6 +62,9 @@ function IpIdentity({ snapshot }: { snapshot: NonNullable<HomeDiagnosticNode["ip
 function IpQuality({ snapshot, family, timeZone }: {
   snapshot: NonNullable<HomeDiagnosticNode["ip-quality"]>[Family]; family: Family; timeZone: string;
 }) {
+  if (snapshot?.stance) return <div className="stance-card" title={`Stance · IP 质量 · ${formatDisplayDateTime(Date.parse(snapshot.at), timeZone)}`}>
+    <StanceQuality data={snapshot.stance} />
+  </div>;
   const providers = snapshot?.providers;
   const fields = [["usage", "使用类型"], ["company", "公司类型"]] as const;
   return (
@@ -107,6 +112,9 @@ function MediaUnlock({ snapshot, family, timeZone }: {
 }) {
   const services = snapshot?.services;
   const [showAI, setShowAI] = useState(false);
+  if (snapshot?.stance) return <div className="stance-card" title={`Stance · 解锁 · ${formatDisplayDateTime(Date.parse(snapshot.at), timeZone)}`}>
+    <StanceUnlock data={snapshot.stance} />
+  </div>;
   const both = Boolean(services?.Meta && services.MetaAI);
   const meta = services?.Meta && !(both && showAI) ? "Meta" : "MetaAI";
   return (
@@ -157,7 +165,11 @@ export const CrystalNetwork = memo(function CrystalNetwork({ uuid, ping, denseVi
   const node = data?.diagnostics?.[uuid];
   const ip = node?.["ip-quality"], media = node?.["media-unlock"];
   const hasDiagnostics = Boolean(ip || media);
-  const family = chosen ?? (ip?.["4"] || media?.["4"] || !(ip?.["6"] || media?.["6"]) ? "4" : "6");
+  // During rollout never mix a previous detector's rows with a Stance result.
+  const preferred = FAMILIES.find(key => ip?.[key]?.stance || media?.[key]?.stance);
+  const family = chosen ?? preferred ?? FAMILIES.find(key => ip?.[key] || media?.[key]) ?? "4";
+  const currentIp = preferred && !ip?.[family]?.stance ? undefined : ip?.[family];
+  const currentMedia = preferred && !media?.[family]?.stance ? undefined : media?.[family];
   const action = hasDiagnostics && (
     <button type="button" className="crystal-ip-toggle" aria-expanded={expanded} aria-controls={panelId}
       onClick={() => setExpandedOverride(!expanded)}>
@@ -172,13 +184,14 @@ export const CrystalNetwork = memo(function CrystalNetwork({ uuid, ping, denseVi
         <section id={panelId} className="crystal-panel crystal-diagnostic" aria-label="IP能力" hidden={!expanded}>
           <header className="crystal-diagnostic-header">
             <h3>IP能力</h3>
-            {ip && <IpIdentity snapshot={ip[family]} />}
+            {ip && <IpIdentity snapshot={currentIp} />}
             <div className="crystal-family-tabs" role="group" aria-label="IP能力地址族">
               {FAMILIES.map(value => <button key={value} type="button" aria-pressed={family === value} onClick={() => select(value)}>IPv{value}</button>)}
             </div>
           </header>
-          {ip && <IpQuality snapshot={ip[family]} family={family} timeZone={displayTimeZone} />}
-          {media && <MediaUnlock snapshot={media[family]} family={family} timeZone={displayTimeZone} />}
+          {!preferred && (currentIp?.providers || currentMedia?.services) && <small>旧版检测结果 · 升级探测器并重测后切换至 Stance</small>}
+          {ip && <IpQuality snapshot={currentIp} family={family} timeZone={displayTimeZone} />}
+          {media && <MediaUnlock snapshot={currentMedia} family={family} timeZone={displayTimeZone} />}
         </section>
       )}
     </>

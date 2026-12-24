@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixture }) {
   const card = '.crystal-card[data-node="node-0"]';
@@ -435,6 +435,49 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
       await captureCard(`showcase-${scheme}`);
     }
   }
+
+
+  const sample = JSON.parse(readFileSync(new URL("../network-observatory/plugin/tests/fixtures/stance.json", import.meta.url), "utf8"));
+  setFixture({ nodes: 1, homeDiagnostics: { "node-1": { "ip-quality": { "4": { at, state: "ok", stance: sample.ip } } }, "node-0": {
+    "ip-quality": { "4": { at, state: "ok", stance: sample.ip } },
+    "media-unlock": { "4": { at, state: "ok", stance: sample.media },
+      "6": { at, state: "partial", services: { Claude: {status:"region-supported", region:"JP"} } } },
+  } } });
+  await metric(390, 1040);
+  await cdp.call("Page.reload");
+  await waitFor(card + " .stance-services");
+  await click(ip + " button:nth-child(2)");
+  await waitUntil(cdp, `!document.querySelector('${card} .stance-services') && !document.querySelector('${card} .crystal-unlock-list')`, 3000);
+  await click(ip + " button:first-child");
+  await waitFor(card + " .stance-services");
+  for (const [scheme, label] of [["light", "亮色"], ["dark", "暗色"]]) {
+    await chooseTheme(scheme, label);
+    for (const width of [320, 1440, 390]) {
+      await metric(width, 1040);
+      await waitFor(card + " .stance-services");
+      const check = await cdp.value(`(() => {
+        const panel = document.querySelector('${ip}');
+        const details = [...panel.querySelectorAll('.stance-fold')];
+        details.forEach(d => d.open = true);
+        const cells = [...panel.querySelectorAll('.stance-services li strong, .stance-body th, .stance-body [data-tone]')];
+        const clipped = cells.filter(el=>el.scrollWidth>el.clientWidth+1 || el.getBoundingClientRect().right > panel.getBoundingClientRect().right + 1);
+        const ok = panel.textContent.includes('Claude解锁US原生') && panel.textContent.includes('Gemini解锁US原生') &&
+          panel.textContent.includes('Grok解锁') && panel.textContent.includes('YouTube中国 CN') && !panel.textContent.includes('IGAudio') &&
+          panel.querySelectorAll('.stance-services li').length === 24 && panel.querySelectorAll('.stance-factors tbody tr').length === 7 &&
+          panel.querySelectorAll('.stance-types th[scope=col]').length === 6 && panel.textContent.includes('b.example.org') &&
+          panel.scrollWidth <= panel.clientWidth + 1;
+        details.forEach(d => d.open = false);
+        return {ok, clipped:clipped.map(el=>el.textContent)};
+      })()`);
+      failGate(check.ok && check.clipped.length === 0, "Stance layout " + scheme + "/" + width + ": " + JSON.stringify(check));
+    }
+    if (process.env.BROWSER_CRYSTAL_SCREENSHOT_BASE) {
+      await cdp.value(`document.querySelector('${ip}').scrollIntoView({block:'center'})`);
+      const image = await cdp.call("Page.captureScreenshot", { format:"png" });
+      writeFileSync(process.env.BROWSER_CRYSTAL_SCREENSHOT_BASE + "-stance-" + scheme + ".png", Buffer.from(image.data,"base64"));
+    }
+  }
+
 
   const longName = 'long-datacenter-node.central-europe.ipv6.tier-3.compute-instance-00001';
   setFixture({ nodes: 24, crystalLongName: longName });

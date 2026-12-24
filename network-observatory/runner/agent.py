@@ -34,7 +34,7 @@ CONFIG_PATH = Path("/etc/aster-network-observatory/agent.json")
 SERVICE_NAME = "aster-network-observatory-agent.service"
 SERVICE_DIR = Path("/usr/local/libexec/aster-network-observatory")
 INIT_DIR = Path("/etc/init.d")
-RUNNER_VERSION = "1.18.0"
+RUNNER_VERSION = "1.19.0"
 RUN_INSTANCE = uuid.uuid4().hex
 POLL_SECONDS = 15
 REQUEST_TIMEOUT = 25
@@ -263,7 +263,7 @@ def heartbeat(config, stop):
                 observations["missingDiagnosticTools"] = missing
                 if not missing:
                     features.extend(native.HOME_DIAGNOSTIC_OPERATIONS)
-                    features.append("browser-check")
+                    features.extend(("browser-check", "stance-ip"))
                     if native.browser_path():
                         features.append("browser-ready")
                 observations["trafficReset"] = traffic_cycle()

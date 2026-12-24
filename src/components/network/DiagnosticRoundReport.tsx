@@ -1,3 +1,5 @@
+import { StanceQuality, StanceUnlock } from "./StanceReport";
+import { stanceSchema } from "@/services/stance";
 import { Fragment } from "react";
 import {
   IP_PROVIDERS, MEDIA_SERVICES, RISK_PROVIDERS, dbIpRisk, dbIpScoreSchema, ipKinds, ipProvidersSchema, isYoutubeChina,
@@ -20,6 +22,7 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
     {round.slots.map(slot => {
       const result = round.measurements.find(measurement => measurement.slotId === slot.id);
       const data = result?.data || slot.metrics;
+      const stance = stanceSchema.safeParse(data?.stance).data;
       const providers = ipProvidersSchema.safeParse(data?.providers).data;
       const location = ipLocationSchema.safeParse(data?.ipLocation).data;
       const scores = riskScoresSchema.safeParse(data?.riskScores).data;
@@ -34,7 +37,11 @@ export function DiagnosticRoundReport({ round }: { round: ReportRound }) {
         <h4>IPv{slot.options.family === "6" ? "6" : "4"} <NetworkBadge state={state}>{reportLabels[state] || state}</NetworkBadge></h4>
         {completedAt && <p className="report-caption">{formatNetworkTime(completedAt)}</p>}
         {reason && <p>{reason}</p>}
-        {!hasDetails && !reason && <p className="report-caption">{round.state === "running" ? "等待探测器返回结果。" : "此地址族暂无检测结果。"}</p>}
+        {stance && <div className="stance-report">
+          <p className="report-caption">Stance-git/ip-quality · {stance.version}</p>
+          {"basic" in stance ? <StanceQuality data={stance} expanded /> : <StanceUnlock data={stance} expanded />}
+        </div>}
+        {!stance && !hasDetails && !reason && <p className="report-caption">{round.state === "running" ? "等待探测器返回结果。" : "此地址族暂无检测结果。"}</p>}
         {ip && hasDetails && <>
           {location && <p className="report-caption">{data?.ipMode === "lite" ? "IPinfo Lite" : "MaxMind"} · {ipLocationType(location)} · 注册地 {location.registered || "—"} · 使用地 {location.used || "—"}</p>}
           <div className="report-table-scroll">

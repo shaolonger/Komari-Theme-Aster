@@ -117,6 +117,12 @@ test("installed version and IP diagnostics readiness are independent", async () 
       assert.equal(detail.measurements[0].data.diagnostic, "探测器缺少检测依赖：jq、dig");
     }
     assert.equal((await heartbeat(["ip-quality", "media-unlock"], [])).status, 200);
+    const outdated = await start();
+    for (const id of outdated.body.rounds) {
+      const detail = (await f.invoke("GET", v3 + "/nodes/" + A + "/rounds/" + id)).body;
+      assert.match(detail.measurements[0].data.diagnostic, /1\.19\.0.*Stance/);
+    }
+    assert.equal((await heartbeat(["ip-quality", "media-unlock", "stance-ip"], [])).status, 200);
     assert.equal((await start()).status, 202);
     assert.ok((await f.invoke("GET", client + "/poll", {}, false, true)).body.task);
   } finally { f.close(); }
@@ -129,7 +135,7 @@ test("browser review is admin opt-in per node and is checked at dispatch", async
     const worker = id => v2 + "/workers/node/" + id;
     const poll = async id => (await f.invoke("GET", worker(id) + "/poll", {}, false, true)).body.task;
     for (const id of [A, B]) {
-      const features = ["report-v3", "media-unlock", "browser-check"];
+      const features = ["report-v3", "media-unlock", "browser-check", "stance-ip"];
       if (id === A) features.push("browser-ready");
       assert.equal((await f.invoke("POST", worker(id) + "/heartbeat", { version: "1.18.0", tools: [], features }, false, true)).status, 200);
     }
@@ -148,7 +154,7 @@ test("browser review is admin opt-in per node and is checked at dispatch", async
     assert.equal((await save([A, A], revision)).status, 200);
     assert.deepEqual((await catalog()).browserCheckNodes, [A]);
     const first = await poll(A);
-    assert.equal(first.options.aiReview, true);
+    assert.equal(first.options.stance, true);
     assert.equal(first.options.browserCheck, true);
     assert.equal((await poll(B)).options.browserCheck, false);
     assert.equal((await f.invoke("POST", worker(A) + "/result", { id: first.id, data: {
@@ -167,7 +173,7 @@ test("homepage diagnostics schedule both address families and publish only selec
     const worker = `${v2}/workers/node/${A}`;
     const post = (suffix, data) => f.invoke("POST", worker + suffix, data, false, true);
     assert.equal((await post("/heartbeat", {
-      version: "1.15.0", tools: [], features: ["report-v3", "ip-quality", "media-unlock"],
+      version: "1.19.0", tools: [], features: ["report-v3", "ip-quality", "media-unlock", "stance-ip"],
       trafficReset: { day: 20, elapsed: 5, total: 30, nextAt, private: "discard me" },
     })).status, 200);
     assert.equal((await f.invoke("PUT", v3 + "/home-diagnostics", { section: "traffic-reset", nodeUuids: [A], revision: 0 }, false)).status, 403);
@@ -1425,4 +1431,59 @@ test('original report images require admin, bind node and round, and release sto
   assert.equal(response.status,200,JSON.stringify(response.body));assert.equal(response.body.pages.length,1);
   assert.deepEqual(calls,['https://tcpquality.ibsgss.uk/r/test_ID','https://tcpquality.ibsgss.uk/r/test_ID.svg?section=ipv4']);
  } finally {f.close();}
+});
+
+test("Stance reports keep full admin details, redact public projections and bind both modules to one batch", async () => {
+  const f = await fixture(undefined, [A], undefined, [A]);
+  const source = require("./fixtures/stance.json");
+  const worker = v2 + "/workers/node/" + A;
+  const post = (suffix, body) => f.invoke("POST", worker + suffix, body, false, true);
+  try {
+    assert.equal((await post("/heartbeat", {
+      version: "1.19.0", tools: [], features: ["report-v3", "stance-ip", "ip-quality", "media-unlock", "browser-check"],
+    })).status, 200);
+    assert.equal((await f.invoke("PUT", v3 + "/home-diagnostics", {
+      revision: 0, section: "ip-capability", nodeUuids: [A], display: true,
+    })).status, 200);
+    const saved = await f.invoke("POST", v3 + "/suites", { revision: 1, clients: [A],
+      modules: [{module: "media-unlock", family: "4"}, {module: "ip-quality", family: "4"}] });
+    assert.equal(saved.status, 200);
+    const started = await f.invoke("POST", v3 + "/suites/" + saved.body.suite.id + "/run");
+    assert.equal(started.status, 202);
+    for (let i = 0; i < 2; i++) {
+      const { task } = (await f.invoke("GET", worker + "/poll", {}, false, true)).body;
+      assert.equal(task.options.stance, true);
+      assert.equal(task.options.stanceBatch, started.body.batchId);
+      assert.equal(task.policyId, saved.body.suite.id);
+      assert.equal(task.options.withMail, true);
+      assert.equal(task.options.browserCheck, false);
+      const ip = task.operation === "ip-quality";
+      const stance = ip ? source.ip : source.media;
+      const data = { kind: task.operation, state: "ok", diagnostic: "", stance };
+      const malformed = ip ? [{basic: {asn:"AS1", organization:"198.51.100.2"}}, {scores: {Scamalytics:101}}, {types: {usage:["机房"]}}]
+        : [{ai:{...stance.ai, Claude:{status:"yes", detail:"https://private"}}}, {regional:{constructor:{status:"no"}}}];
+      for (const fields of malformed)
+        assert.equal((await post("/result", {id:task.id, data:{...data, stance:{...stance, ...fields}}})).status, 400);
+      assert.equal((await post("/result", {id:task.id, data:{...data, services:{}}})).status, 400);
+      const response = await post("/result", {id:task.id, data});
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      const round = (await f.invoke("GET", v3 + "/nodes/" + A + "/rounds/" + task.roundId)).body;
+      assert.deepEqual(round.measurements[0].data.stance, stance);
+      assert.deepEqual(round.slots[0].metrics.stance, stance);
+      const link = await f.invoke("POST", v3 + "/nodes/" + A + "/rounds/" + task.roundId + "/share");
+      const shared = await f.invoke("GET", link.body.url + "?format=json", {}, false);
+      assert.equal(shared.status, 200);
+      assert.equal(shared.body.measurements[0].data.stance.version, source.ip.version);
+      assert.doesNotMatch(JSON.stringify(shared.body), /prefixHistory|coordinates|maskedIp|United States|Example|challenge/);
+    }
+    const guest = (await f.invoke("GET", v3 + "/public/routes", {}, false)).body.diagnostics[A];
+    const admin = (await f.invoke("GET", v3 + "/home-routes")).body.diagnostics[A];
+    assert.deepEqual(admin["ip-quality"]["4"].stance, source.ip);
+    assert.deepEqual(admin["media-unlock"]["4"].stance, source.media);
+    assert.equal(guest["media-unlock"]["4"].stance.ai.Claude.status, "yes");
+    assert.equal(guest["media-unlock"]["4"].stance.ai.Gemini.detail, undefined);
+    assert.equal(guest["media-unlock"]["4"].stance.browser, undefined);
+    assert.equal(guest["ip-quality"]["4"].stance.scores.IPForAI, 0);
+    assert.doesNotMatch(JSON.stringify(guest), /organization|prefixHistory|coordinates|maskedIp|United States|Example|city/);
+  } finally { f.close(); }
 });

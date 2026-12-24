@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Fixed native measurements. Jobs are data; no supplied text is executed."""
 import hashlib
-import html
 import ipaddress
 import json
 import os
@@ -801,55 +800,17 @@ class Listener:
         self.temp.cleanup()
 
 
-# Pinned homepage checks return only fixed, public-safe fields.
-IP_SCRIPT = ("https://raw.githubusercontent.com/xykt/IPQuality/8643bcd0a0b7b42ed53030f794d63ce72067ca77/ip.sh",
-             "e2ac9648bc0ba67770599fdf769bfd5df5cc323ce8de382e72496c42caa8b9a8")
-MEDIA_SCRIPT = ("https://raw.githubusercontent.com/1-stream/RegionRestrictionCheck/ef841d0a2910a44a6ca565e3a03de0f2282d83b3/check.sh",
-                "6d5360396c736995008c912191b55a38e90835a31e161ef005d3566736593b17")
-MIHOMO_SCRIPT = ("https://raw.githubusercontent.com/mihomoQ/IPQuality/127c3220f557fd741a2260b4573c4c196a85da25/ip.sh",
-                 "b6dfa50837e078835cf8d88506916a1dedac6cb8274e2d390f87c3efe32a7bba")
 HOME_DIAGNOSTIC_OPERATIONS = ("ip-quality", "media-unlock")
-PROVIDERS = ("IPinfo", "ipregistry", "ipapi", "IP2Location", "AbuseIPDB")
-RISK_PROVIDERS = {"IP2Location": "IP2LOCATION", "Scamalytics": "SCAMALYTICS", "ipapi": "ipapi", "AbuseIPDB": "AbuseIPDB"}
-SERVICES = {"TikTok": "TikTok", "Disney+": "DisneyPlus", "Netflix": "Netflix",
-            "YouTube Premium": "Youtube", "Amazon Prime Video": "AmazonPrimeVideo",
-            "Reddit": "Reddit", "ChatGPT": "ChatGPT"}
-# Fixed function and result array names in the pinned mihomoQ/IPQuality source.
-# Its Meta service measures Meta's social sites, separately from www.meta.ai.
-MEDIA_GROUPS = {
-    "social": {
-        "Meta": ("MediaUnlockTest_Meta", "meta"),
-        "InstagramAudio": ("MediaUnlockTest_InstagramAudio", "instagram_audio"),
-        "Spotify": ("MediaUnlockTest_Spotify", "spotify"),
-    },
-    "media": {
-        "TikTok": ("MediaUnlockTest_TikTok", "tiktok"),
-        "DisneyPlus": ("MediaUnlockTest_DisneyPlus", "disney"),
-        "Netflix": ("MediaUnlockTest_Netflix", "netflix"),
-        "Youtube": ("MediaUnlockTest_YouTube_Premium", "youtube"),
-        "AmazonPrimeVideo": ("MediaUnlockTest_PrimeVideo_Region", "amazon"),
-        "Reddit": ("MediaUnlockTest_Reddit", "reddit"),
-        "ChatGPT": ("OpenAITest", "chatgpt"),
-    },
-}
-DIRECT_SERVICES = {"Claude": "https://claude.ai/", "Gemini": "https://gemini.google.com/app",
+DIRECT_SERVICES = {"Claude": "https://claude.ai/",
                    "MetaAI": "https://www.meta.ai/"}
-AI_APIS = {"Claude": "https://api.anthropic.com/v1/models", "MetaAI": "https://www.meta.ai/ajax"}
 CLAUDE_HOSTS = ("claude.ai", "www.anthropic.com", "anthropic.com", "claude.com", "www.claude.com")
 CLAUDE_RESTRICTED = ("/app-unavailable-in-region", "/unavailable")
-IP_TYPES = {"isp": "isp", "line isp": "line-isp", "residential": "isp", "business": "business",
-            "hosting": "hosting", "data center": "hosting", "datacenter": "hosting",
-            "education": "education", "government": "government", "banking": "banking",
-            "organization": "organization", "military": "military", "library": "library",
-            "cdn": "cdn", "mobile isp": "mobile-isp", "web spider": "web-spider",
-            "reserved": "reserved", "other": "other"}
 ANSI = re.compile(r"(?:\x1b|\\033|\\?x1[bB])\[[0-?]*[ -/]*[@-~]")
 MAX_SCRIPT = 524288
-SCORE = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,4})?%?")
 
 
 def missing_diagnostic_tools():
-    return [tool for tool in ("bash", "curl", "jq", "python3", "bc", "dig") if not shutil.which(tool)]
+    return [tool for tool in ("bash", "curl", "jq", "python3", "dig") if not shutil.which(tool)]
 
 
 def home_diagnostics_supported():
@@ -860,333 +821,10 @@ def object_or_empty(value):
     return value if isinstance(value, dict) else {}
 
 
-def diagnostic_text(value):
-    return ANSI.sub("", str(value)).strip()
-
-
-def read_score(value):
-    value = diagnostic_text(value)
-    return value if SCORE.fullmatch(value) and float(value.rstrip("%")) <= 100 else None
-
-
-def ip_rows(report):
-    kinds = object_or_empty(report.get("Type"))
-    usage = object_or_empty(kinds.get("Usage"))
-    company = object_or_empty(kinds.get("Company"))
-    score = object_or_empty(report.get("Score"))
-    providers = {}
-    for key in PROVIDERS:
-        upstream = "IP2LOCATION" if key == "IP2Location" else key
-        risk = read_score(score.get(upstream))
-        row = {}
-        for field, source in (("usage", usage), ("company", company)):
-            kind = IP_TYPES.get(diagnostic_text(source.get(upstream, "")).lower())
-            # IPQuality's fallback "Other" can also mean the AbuseIPDB
-            # response did not contain a record or a usage type.
-            if kind and not (key == "AbuseIPDB" and kind == "other" and risk is None):
-                row[field] = kind
-        if risk is not None:
-            row["score"] = risk
-        if row:
-            providers[key] = row
-    return providers
-
-
-def risk_scores(report):
-    values = object_or_empty(report.get("Score"))
-    scores = {}
-    for name, key in RISK_PROVIDERS.items():
-        value = read_score(values.get(key))
-        if value is not None:
-            scores[name] = value
-    return scores
-
-
-def media_status(message, service, region_check=False):
-    value = diagnostic_text(message).lower()
-    if re.match(r"^(?:failed\b|error\b|timeout\b|失败)", value):
-        return "failed"
-    if re.search(r"\bunknown\b", value) or (region_check and service == "ChatGPT" and value == "no"):
-        return "unknown"
-    if re.match(r"^(?:yes\b|unlocked\b|解锁)", value):
-        return "unlocked"
-    if re.match(r"^(?:no\b|block(?:ed)?\b|china\b|noprem\b|屏蔽|中国|禁会员)", value):
-        return "blocked"
-    if re.match(r"^(?:v4only\b|仅ipv4)", value):
-        return "unsupported"
-    if re.match(r"^(?:web\s*only|app\s*only|nf\.only|originals only|available for|provided by|pending|idc\b|limited\b|受约束|仅|待支持|机房)", value):
-        return "partial"
-    if re.match(r"^(?:ipv[46] not support|unsupported)", value):
-        return "unsupported"
-    return None
-
-
-def media_observation(status, region="", mode=""):
-    row = {"status": status}
-    if status in ("failed", "unknown"):
-        return row
-    # IPQuality removes brackets while serializing regions, including the
-    # opening bracket of ANSI color codes on the YouTube China result.
-    region = re.sub(r"\x1b[0-9;]+m", "", diagnostic_text(region)).strip(" []").upper()
-    if re.fullmatch(r"[A-Z]{2}", region):
-        row["region"] = region
-    mode = {"native": "native", "dns": "dns", "viadns": "dns", "原生": "native"}.get(diagnostic_text(mode).lower())
-    if mode and status in ("unlocked", "partial"):
-        row["mode"] = mode
-    return row
-
-
-# ISO 3166-1 alpha-3 / alpha-2. Gemini uses the former, other services the
-# latter. Keep this offline and reject unrecognised placeholders (e.g. ZZ).
-COUNTRIES = {item[:3]: item[3:] for item in """
-ABWAW AFGAF AGOAO AIAAI ALAAX ALBAL ANDAD AREAE ARGAR ARMAM ASMAS ATAAQ ATFTF ATGAG AUSAU AUTAT
-AZEAZ BDIBI BELBE BENBJ BESBQ BFABF BGDBD BGRBG BHRBH BHSBS BIHBA BLMBL BLRBY BLZBZ BMUBM BOLBO
-BRABR BRBBB BRNBN BTNBT BVTBV BWABW CAFCF CANCA CCKCC CHECH CHLCL CHNCN CIVCI CMRCM CODCD COGCG
-COKCK COLCO COMKM CPVCV CRICR CUBCU CUWCW CXRCX CYMKY CYPCY CZECZ DEUDE DJIDJ DMADM DNKDK DOMDO
-DZADZ ECUEC EGYEG ERIER ESHEH ESPES ESTEE ETHET FINFI FJIFJ FLKFK FRAFR FROFO FSMFM GABGA GBRGB
-GEOGE GGYGG GHAGH GIBGI GINGN GLPGP GMBGM GNBGW GNQGQ GRCGR GRDGD GRLGL GTMGT GUFGF GUMGU GUYGY
-HKGHK HMDHM HNDHN HRVHR HTIHT HUNHU IDNID IMNIM INDIN IOTIO IRLIE IRNIR IRQIQ ISLIS ISRIL ITAIT
-JAMJM JEYJE JORJO JPNJP KAZKZ KENKE KGZKG KHMKH KIRKI KNAKN KORKR KWTKW LAOLA LBNLB LBRLR LBYLY
-LCALC LIELI LKALK LSOLS LTULT LUXLU LVALV MACMO MAFMF MARMA MCOMC MDAMD MDGMG MDVMV MEXMX MHLMH
-MKDMK MLIML MLTMT MMRMM MNEME MNGMN MNPMP MOZMZ MRTMR MSRMS MTQMQ MUSMU MWIMW MYSMY MYTYT NAMNA
-NCLNC NERNE NFKNF NGANG NICNI NIUNU NLDNL NORNO NPLNP NRUNR NZLNZ OMNOM PAKPK PANPA PCNPN PERPE
-PHLPH PLWPW PNGPG POLPL PRIPR PRKKP PRTPT PRYPY PSEPS PYFPF QATQA REURE ROURO RUSRU RWARW SAUSA
-SDNSD SENSN SGPSG SGSGS SHNSH SJMSJ SLBSB SLESL SLVSV SMRSM SOMSO SPMPM SRBRS SSDSS STPST SURSR
-SVKSK SVNSI SWESE SWZSZ SXMSX SYCSC SYRSY TCATC TCDTD TGOTG THATH TJKTJ TKLTK TKMTM TLSTL TONTO
-TTOTT TUNTN TURTR TUVTV TWNTW TZATZ UGAUG UKRUA UMIUM URYUY USAUS UZBUZ VATVA VCTVC VENVE VGBVG
-VIRVI VNMVN VUTVU WLFWF WSMWS YEMYE ZAFZA ZMBZM ZWEZW
-""".split()}
-COUNTRY_CODES = frozenset(COUNTRIES.values()) | {"XK"}
-
-
-def country_code(value):
-    if not isinstance(value, str) or value.strip() == "No":
-        return None
-    code = value.strip().upper()
-    return code if code in COUNTRY_CODES else COUNTRIES.get(code)
-
-
-# Offline snapshots. Update these together, keeping the policy date in past reports.
-AI_POLICY_DATE = "2026-12-13"
-# https://www.anthropic.com/legal/supported-regions (effective 2026-11-12)
-CLAUDE_REGIONS = frozenset("""
-AD AE AG AL AM AO AR AT AU AZ BA BB BD BE BF BG BH BI BJ BN BO BR BS BT BW BZ CA CD CF CG CH
-CI CL CM CO CR CV CY CZ DE DJ DK DM DO DZ EC EE EG ER ES ET FI FJ FM FR GA GB GD GE GH GM GN
-GQ GR GT GW GY HN HR HT HU ID IE IL IN IQ IS IT JM JO JP KE KG KH KI KM KN KR KW KZ LA LB LC
-LI LK LR LS LT LU LV LY MA MC MD ME MG MH MK ML MN MR MT MU MV MW MX MY MZ NA NE NG NI NL NO
-NP NR NZ OM PA PE PG PH PK PL PS PT PW PY QA RO RS RW SA SB SC SD SE SG SI SK SL SM SN SO SR
-SS ST SV SZ TD TG TH TJ TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VN VU WS ZA ZM ZW
-""".split())
-# Anthropic includes territories and dependencies of supported countries.
-CLAUDE_TERRITORIES = frozenset("""
-AI AS AW AX BL BM BQ BV CC CK CW CX FK FO GF GG GI GL GP GS GU HM IM IO JE KY
-MF MP MQ MS NC NF NU PF PM PN PR RE SH SJ SX TC TF TK UM VG VI WF YT
-""".split())
-# https://support.google.com/gemini/answer/13575153 (web, not mobile or API)
-GEMINI_REGIONS = frozenset("""
-AD AE AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS
-BT BW BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH
-ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN
-HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK
-LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC
-NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RW SA
-SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TC TD TF TG TH TJ TK TL TM TN TO TR
-TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW
-""".split())
-
-
-def web_policy(name, region):
-    if not region or region not in COUNTRY_CODES:
-        return None
-    if name == "Claude":
-        if region == "UA":  # Exceptions below country level cannot be inferred here.
-            return "subregion"
-        return "supported" if region in CLAUDE_REGIONS or region in CLAUDE_TERRITORIES else "unlisted"
-    if name == "Gemini":
-        if region == "CN":
-            return "workspace"
-        return "supported" if region in GEMINI_REGIONS else "unlisted"
-    return None
-
-
-def service_request(url, family, env, root):
-    """Fixed public endpoints. Discard headers after extracting the challenge flag."""
-    if cancelled():
-        return 0, "", "", "", "network"
-    with tempfile.NamedTemporaryFile(dir=root) as body:
-        args = ["curl", "-q", "-" + family, "-sS", "--proto", "=https", "--compressed",
-                "--max-time", "8", "--connect-timeout", "4", "--max-filesize", "3145728",
-                "-A", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                "-H", "Accept-Language: en-US,en;q=0.9", "-o", body.name,
-                "-D", "-", "-w", r"\n%{http_code}\n%{redirect_url}\n%{remote_ip}"]
-        if url in AI_APIS.values():
-            args += ["-H", "Accept: application/json"]
-            if url == AI_APIS["Claude"]:
-                args += ["-H", "anthropic-version: 2023-06-01"]
-        code, meta, _ = execute([*args, url], timeout=10, env=env, cwd=str(root), input_text="")
-        if code or meta.count("\n") < 3:
-            cause = {28: "timeout", 124: "timeout", 63: "oversize", 6: "dns-error"}.get(code, "network")
-            return 0, "", "", "", cause
-        headers, http, redirect, peer = meta.rsplit("\n", 3)
-        if not http.isdigit() or not 100 <= int(http) <= 599:
-            return 0, "", "", "", "network"
-        if not peer or str(ipaddress.ip_address(peer).version) != family:
-            return 0, "", "", "", "family"
-        # Ignore any interim responses, including HTTP 103 Early Hints.
-        final_headers = headers.replace("\r\n", "\n").strip().split("\n\n")[-1]
-        challenged = re.search(r"^cf-mitigated:[ \t]*challenge[ \t]*$", final_headers, re.I | re.M)
-        return int(http), body.read(3145728).decode("utf-8", "replace"), redirect, peer, "cf-header" if challenged else ""
-
-
-def service_mode(name, family, peer, env):
-    # IPQuality's private address and wildcard DNS signals, scoped to the
-    # actual address family. A failed DNS query does not establish native DNS.
-    if not peer or cancelled():
-        return None
-    if not ipaddress.ip_address(peer).is_global:
-        return "dns"
-    host_name = urlsplit(DIRECT_SERVICES[name]).hostname
-    try:
-        code, output, _ = execute(["dig", "+time=2", "+tries=1", "test" + os.urandom(6).hex() + "." + host_name,
-                                   "AAAA" if family == "6" else "A"], timeout=3, env=env, input_text="")
-    except OSError:
-        return None
-    if code:
-        return None
-    if "status: NXDOMAIN" in output:
-        return "native"
-    if "status: NOERROR" in output and re.search(r"\bANSWER: [1-9]", output):
-        return "dns"
-    return None
-
-
 def geo_message(name, text):
     service = "Claude" if name == "Claude" else "Meta AI"
     return re.search(service + r" (?:is not|isn't|isn’t|is currently not|is unavailable|is not yet)"
                      r"(?: available)?(?: yet)? (?:here\b|in (?:your|this) (?:country|region|location)\b)", text, re.I)
-
-
-def service_signal(name, http, body, redirect="", signal=""):
-    """Raw endpoint observation, independent of region policy or other providers."""
-    def observed(status, rule, region=None):
-        row = {"status": status, "rule": rule}
-        if http:
-            row["httpStatus"] = http
-        if region:
-            row.update(region=region, regionSource="page")
-        return row
-
-    if not http:
-        return observed("failed", signal or "network")
-    if http == 429:
-        return observed("rate-limited", "rate-limit")
-    if http >= 500:
-        return observed("unavailable", "server-error")
-    if http == 451:
-        return observed("restricted", "http-451")
-    if signal == "cf-header":
-        return observed("challenge", signal)
-    if name == "Claude" and 300 <= http < 400:
-        target = urlsplit(redirect)
-        if ((target.scheme == "https" and target.hostname in CLAUDE_HOSTS) or
-                (not target.scheme and not target.netloc)) and target.path.rstrip("/") in CLAUDE_RESTRICTED:
-            return observed("restricted", "geo-redirect")
-    if http not in (200, 403):
-        return observed("unknown", "unexpected-http")
-
-    # Passive JavaScript Detections can be injected into an otherwise normal page.
-    # A script URL, a function definition or a login link alone proves nothing.
-    if name in AI_APIS:
-        # Ignore dormant strings in JavaScript localisation dictionaries.
-        text = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", body, flags=re.I | re.S)
-        text = " ".join(html.unescape(re.sub(r"<[^>]{1,1024}>", " ", text)).split())
-        if geo_message(name, text) or (name == "MetaAI" and "AbraGeoBlockedErrorRoot" in body):
-            return observed("restricted", "geo-page")
-        if name == "MetaAI" and "AbraRateLimitedErrorRoot" in body:
-            return observed("rate-limited", "rate-limit")
-    if re.search(r"<title\b[^>]*>\s*Just a moment\b", body, re.I):
-        return observed("challenge", "challenge-title")
-    if name == "MetaAI" and (http == 403 or "KadabraRootContainer" not in body) and re.search(
-            r"\bexecuteChallenge\s*\(\s*\)(?!\s*\{)", body):
-        return observed("challenge", "meta-challenge")
-    if http == 403:
-        return observed("denied", "forbidden")
-
-    if name == "Gemini":
-        page = body.replace('\\"', '"')
-        codes = {country_code(code) for code in re.findall(r',2,1,200,"([A-Z]{3})"', page)}
-        region = next(iter(codes)) if len(codes) == 1 else None
-        flags = set(re.findall(r'(?:\b45631641,null,|"45631641"\s*:\s*)(true|false)', page))
-        if "BardChatUi" in page:
-            if len(flags) == 1:
-                return observed("unlocked", "gemini-on", region) if "true" in flags else observed("blocked", "gemini-off", region)
-            return observed("reachable", "gemini-conflict" if flags else "gemini-app", region)
-        if region:
-            return observed("region", "page-region", region)
-    if name == "MetaAI" and any(marker in body for marker in (
-            "KadabraRootContainer", "AbraHomeRootConversationQuery", "AbraHomeRoot.react")):
-        codes = {country_code(code) for code in re.findall(r'"(?:ipCountry|country_code)"\s*:\s*"([A-Z]{2})"', body)}
-        return observed("reachable", "meta-app", next(iter(codes)) if len(codes) == 1 else None)
-    if name == "Claude" and re.search(r"<title\b[^>]*>[^<]{0,60}\bClaude\b", body, re.I):
-        if re.search(r"Sign in to Claude|Sign in or create an account|Log in to Claude|Welcome to Claude|Continue with (?:Google|Apple|email)", text, re.I):
-            return observed("reachable", "claude-login")
-    return observed("unknown", "no-signal")
-
-
-def claude_region(family, env, root):
-    # A trace describes the network edge only. Never store the IP or raw body.
-    try:
-        code, text, _, _, signal = service_request("https://claude.ai/cdn-cgi/trace", family, env, root)
-        if code != 200 or signal or len(text) > 2048:
-            return None
-        fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
-        if fields.get("h") != "claude.ai" or str(ipaddress.ip_address(fields.get("ip", "")).version) != family:
-            return None
-        return country_code(fields.get("loc"))
-    except (ValueError, OSError):
-        return None
-
-
-def probe_service(name, family, env, root, event):
-    _task_local.cancel = event
-    try:
-        url = DIRECT_SERVICES[name]
-        http, body, redirect, peer, signal = service_request(url, family, env, root)
-        if name == "Claude" and 300 <= http < 400 and not signal:
-            target = urlsplit(redirect)
-            if target.scheme == "https" and target.hostname == "claude.ai" and target.path.rstrip("/") == "/login":
-                http, body, redirect, peer, signal = service_request(url + "login", family, env, root)
-        row = service_signal(name, http, body, redirect, signal)
-        if name == "Claude" and http and not cancelled():
-            region = claude_region(family, env, root)
-            if region:
-                row.update(region=region, regionSource="claude-trace")
-        if row["status"] in ("unlocked", "reachable"):
-            mode = service_mode(name, family, peer, env)
-            if mode:
-                row["mode"] = mode
-        return row
-    except (OSError, ValueError, RecursionError):
-        return {"status": "failed", "rule": "network"}
-
-
-def api_signal(name, family, env, root):
-    """Only recognise the provider's anonymous JSON error, never a bare 401."""
-    result = {"api": "failed"}
-    try:
-        http, body, redirect, _, signal = service_request(AI_APIS[name], family, env, root)
-        if http:
-            result.update(apiHttpStatus=http, api="unconfirmed")
-        if http != 401 or signal or redirect or len(body) > 16384:
-            return result
-        data = json.loads(body)
-        error = data.get("error") if isinstance(data, dict) else None
-        if ((name == "Claude" and isinstance(error, dict) and error.get("type") == "authentication_error")
-                or (name == "MetaAI" and error == "Authentication required")):
-            result["api"] = "auth-required"
-    except (OSError, ValueError, RecursionError):
-        pass
-    return result
 
 
 # Only these names may resolve in Chromium. Pin each to one public IP of
@@ -1373,102 +1011,6 @@ def browser_check(name, family, env):
         _browser_lock.release()
 
 
-def assess_service(name, family, env, root, event, deep):
-    observation = probe_service(name, family, env, root, event)
-    if name not in AI_APIS or observation["status"] not in ("unknown", "challenge", "denied") or cancelled():
-        return observation
-    observation = {**observation, **api_signal(name, family, env, root)}
-    if deep is True and not cancelled():
-        observation["browser"] = browser_check(name, family, env)
-    return observation
-
-
-def ai_verdict(name, observation, hint, issues):
-    """Keep the direct result in evidence. Derive a separate, compact card verdict."""
-    check = dict(observation)
-    if hint and not check.get("region"):
-        check.update(region=hint, regionSource="region-restriction")
-    elif hint and hint != check["region"]:
-        issues.append(name + " 地区不一致，采用服务端结果")
-    region = check.get("region")
-    policy = web_policy(name, region)
-    if policy:
-        check.update(policy=policy, policyDate=AI_POLICY_DATE)
-    status = check["status"]
-    browser = check.get("browser")
-    if name in AI_APIS and status in ("unknown", "challenge", "denied"):
-        if browser in ("restricted", "rate-limited"):
-            status = browser
-        elif browser in ("login", "composer"):
-            status = "reachable"
-        elif check.get("api") == "auth-required" and status != "denied":
-            status = "api-reachable"
-    issue = {
-        "api-reachable": "仅确认接口可达，未确认网页权限",
-        "failed": "检测失败", "rate-limited": "请求限流", "unavailable": "服务异常",
-        "denied": "拒绝探测请求", "challenge": "需要浏览器验证，未确认解锁", "unknown": "未确认网页状态",
-    }.get(status)
-    if issue:
-        issues.append(name + " " + issue)
-    if check.get("rule") == "gemini-conflict":
-        issues.append("Gemini 功能标记不一致")
-    if status in ("reachable", "unlocked", "challenge", "region", "unknown", "api-reachable"):
-        if policy == "unlisted":
-            if status in ("reachable", "unlocked"):
-                issues.append(name + " 网页信号与支持地区列表不一致")
-            status = "restricted"
-        elif policy in ("workspace", "subregion"):
-            status = "conditional"
-        elif name == "Claude" and policy == "supported" and status in ("challenge", "unknown"):
-            status = "region-supported"
-        elif status == "unknown" and region:
-            status = "region"
-    verdict = {"status": status}
-    if region:
-        verdict["region"] = region
-    if check.get("mode") and status in ("unlocked", "reachable"):
-        verdict["mode"] = check["mode"]
-    return verdict, check
-
-
-def media_rows(output, primary):
-    region_results = {}
-    names = {label.lower(): key for label, key in SERVICES.items()}
-    for line in ANSI.sub("", output).splitlines():
-        label, _, text = line.strip().partition(":")
-        key = names.get(label.lower())
-        state = media_status(text, key, region_check=True)
-        if not key or not state:
-            continue
-        region = re.search(r"\bRegion:\s*([A-Z]{2})\b", text, re.I)
-        region_results[key] = media_observation(state, region[1] if region else "")
-    result, evidence = {}, {}
-    for key in (*SERVICES.values(), *MEDIA_GROUPS["social"]):
-        upstream = object_or_empty(primary.get(key))
-        state = media_status(upstream.get("Status", ""), key)
-        sources = {}
-        if state:
-            observation = media_observation(state, upstream.get("Region"), upstream.get("Type"))
-            if state in ("failed", "unknown") and key in MEDIA_GROUPS["social"]:
-                region = media_observation("region", upstream.get("Region")).get("region")
-                if region and country_code(region):
-                    observation["region"] = region
-                    result[key] = media_observation("region", region)
-            sources["mihomoQuality"] = observation
-        if key in region_results:
-            sources["regionRestriction"] = region_results[key]
-        if sources:
-            evidence[key] = sources
-        for row in sources.values():
-            if row["status"] not in ("failed", "unknown"):
-                result[key] = row
-                if (key == "Youtube" and row["status"] == "blocked" and "region" not in row and
-                        sources.get("regionRestriction") == {"status": "blocked", "region": "CN"}):
-                    result[key] = {**row, "region": "CN"}
-                break
-    return result, evidence
-
-
 def download(spec, destination, env):
     url, digest = spec
     status, _, _ = execute(["curl", "-q", "-fsS", "--proto", "=https", "--max-time", "15",
@@ -1478,315 +1020,243 @@ def download(spec, destination, env):
     return hashlib.sha256(destination.read_bytes()).hexdigest() == digest
 
 
-def select_media_checks(script, family):
-    # Keep the pinned initialization and functions, and run only the two groups
-    # that supply the homepage. The default menu also runs regional suites.
-    source, marker, trailing = script.read_bytes().rpartition(b"\nRunScript")
-    if not marker or trailing.strip():
-        return False
-    entry = f"\nCheckV{family}\nif [[ \"$isv{family}\" == 1 ]]; then\n    Global_UnlockTest {family}\n    AI_UnlockTest {family}\nfi\n"
-    script.write_bytes(source + entry.encode("ascii"))
-    return True
+# Stance-git/ip-quality, v2026.12.23. Use the upstream script unchanged and
+# verify the exact bytes before executing it as the unprivileged worker.
+STANCE_SCRIPT = ("https://raw.githubusercontent.com/Stance-git/ip-quality/5be043a7579f01e5c90f9bf76a32656dc08c1a6f/ip.sh",
+                 "ff931f575c23838ffe63e2f4c0cc0e3c7c75df76daf84f967c7c22c7f7e7c2aa")
+STANCE_VERSION = "v2026.12.23"
+GLOBAL_SERVICES = ("TikTok", "DisneyPlus", "Netflix", "YouTube", "AmazonPrimeVideo", "Spotify", "Reddit")
+AI_SERVICES = ("ChatGPT", "Claude", "Gemini", "Grok", "MetaAI")
+STANCE_STATES = ("yes", "no", "bad", "cn", "noprem", "org", "web", "app", "idc", "limited", "captcha", "pending", "noipv6")
+PROVIDER_TYPES = {"家宽", "手机", "家宽代理", "代理", "机房", "CDN", "蜘蛛", "商业", "教育", "政府", "银行", "组织", "其他"}
+SCORES = {"IPPure": "ippureFraudScore", "Scamalytics": "scamalyticsScore",
+          "IPForAI": "ipforaiRiskScore", "IPQuery": "ipqueryRiskScore"}
+MAIL_SERVICES = ("Gmail", "Outlook", "Yahoo", "Apple", "Proton", "Fastmail", "GMX", "MailRU", "QQ", "163")
+_merged_checks = {}
 
 
-def select_mihomo_checks(script):
-    """Invoke only the pinned project's media functions. No installs, mail,
-    DNSBL, report uploads or dependency on public-IP discovery."""
-    source, marker, _ = script.read_text().rpartition("\ngenerate_random_user_agent\nadapt_locale\ncheck_connectivity\n")
-    if not marker:
-        return False
-    entry = [r"""
-case "$1" in 4|6) ;; *) exit 2 ;; esac
-aster_family="$1"
-YY=en
-mode_privacy=1
-mode_no=1
-set_language
-generate_random_user_agent
-adapt_locale
-show_progress_bar() { :; }
-kill_progress_bar() { :; }
-curl() {
-    local -a opts=(-q "-$aster_family" --proto '=https' --proto-redir '=https'
-                   --connect-timeout 5 --max-filesize 8388608)
-    local rc arg
-    command curl "${opts[@]}" "$@"
-    rc=$?
-    # CURLE_NOT_BUILT_IN: no request was sent. Keep certificate checks,
-    # HTTPS and the same IP family on curl builds lacking TLS 1.3 support.
-    if [[ $rc == 4 && " $* " == *" --tlsv1.3 "* ]]; then
-        for arg in "$@"; do
-            if [[ $arg == --tlsv1.3 ]]; then arg=--tlsv1.2; fi
-            opts+=("$arg")
-        done
-        command curl "${opts[@]}"
-    else
-        return "$rc"
-    fi
-}
-case "$2" in
-"""]
-    for group, services in MEDIA_GROUPS.items():
-        entry.append(group + ")")
-        if group == "media":
-            entry.extend(("check_connectivity", "read_ref"))
-        for name, (function, array) in services.items():
-            if source.count("\nfunction " + function + "(){") != 1:
-                return False
-            # Flush one row per service so a slow endpoint can't lose earlier
-            # results. Only names in MEDIA_GROUPS are interpolated into Bash.
-            entry.append(function + ' "$aster_family" >/dev/null')
-            fields = " ".join('"${' + array + '[' + field + ']}"' for field in ("ustatus", "uregion", "utype"))
-            entry.append(r"printf '%s\t%s\t%s\t%s\n' " + name + " " + fields)
-        entry.append(";;")
-    entry.append("*) exit 2 ;; esac\n")
-    script.write_text(source + "\n".join(entry))
-    return True
+def stance_text(value, limit=120):
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(ANSI.sub("", value).split())
+    # Never relay unmasked addresses, links or arbitrary response bodies.
+    # Canonicalize the script's redacted IPv6 network notation before
+    # rejecting any remaining addresses (including IPv6 literals).
+    text = re.sub(r"\b([a-fA-F0-9]{1,4}:[a-fA-F0-9]{1,4})(?::\*)?::/(?=\d+\b)", r"\1:*/", text)
+    if re.search(r"://|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[0-9a-fA-F]{0,4}:){3}|::|[<>]", text):
+        return ""
+    return text[:limit] if not re.search(r"[\x00-\x1f]", text) else ""
 
 
-def run_mihomo_checks(root, family, env):
-    script = root / "mihomo-ip.sh"
-    if not download(MIHOMO_SCRIPT, script, env):
-        return {}, "mihomoQ/IPQuality 下载或校验失败"
-    if not select_mihomo_checks(script):
-        return {}, "mihomoQ/IPQuality 脚本入口不兼容"
-    event = getattr(_task_local, "cancel", None)
-
-    def run_group(group):
-        _task_local.cancel = event
-        if cancelled():
-            return 130, "", ""
-        return execute(["bash", str(script), family, group], timeout=150, env=env, cwd=str(root), input_text="")
-
-    media, issues = {}, []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = {group: pool.submit(run_group, group) for group in MEDIA_GROUPS}
-        for group, job in jobs.items():
-            code, output, _ = job.result()
-            for line in output.splitlines():
-                parts = line.split("\t")
-                if len(parts) == 4 and parts[0] in MEDIA_GROUPS[group]:
-                    media[parts[0]] = dict(zip(("Status", "Region", "Type"), parts[1:]))
-            if code or not all(name in media for name in MEDIA_GROUPS[group]):
-                issues.append(group + (" 超时" if code == 124 else " 未完整返回"))
-    return {"Media": media}, ("mihomoQ/IPQuality " + "、".join(issues)) if issues else ""
+def stance_region(value):
+    return value.upper() if isinstance(value, str) and re.fullmatch("[a-zA-Z]{2}", value) else ""
 
 
-def select_ip_checks(script):
-    # Adjust known entry points only after verifying the pinned script digest.
-    source = script.read_text()
-    providers = source.find("countRunTimes\ndb_maxmind $2")
-    media = source.find("\nMediaUnlockTest_TikTok $2\n", providers)
-    trailing_checks = '\ncheck_mail\n[[ $2 -eq 4 ]]&&check_dnsbl "$IP" 50\n'
-    end = source.find(trailing_checks, media)
-    render = source.find('if [[ $mode_lite -eq 0 ]];then\nlocal ip_report=$(show_head\n', end)
-    after_render = source.find('local report_link=""', render)
-    if min(providers, media, end, render, after_render) < 0:
-        return False
-    tail = source[end + len(trailing_checks):render] + 'local ip_report=""\n' + source[after_render:]
-    source = source[:media] + "\n" + tail
-    source = source.replace("countRunTimes\ndb_maxmind $2", "db_maxmind $2")
-    retry = """
-aster_provider_json(){
-    local family=$1 url=$2 filter=$3 retain_partial=${4:-yes} first body timeout
-    for timeout in 10 5; do
-        body=$(command curl -q -fsSL "-$family" --max-time "$timeout" "$url" 2>/dev/null) || continue
-        if jq -e "$filter" >/dev/null 2>&1 <<<"$body"; then printf '%s' "$body"; return; fi
-        if [[ $retain_partial == yes && -z $first ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$body"; then first=$body; fi
-    done
-    printf '%s' "$first"
-}
-"""
-    clear_missing_types = []
-    for provider in ("ipinfo", "ipregistry", "ipapi", "ip2location", "abuseipdb"):
-        fields = ("usetype",) if provider == "abuseipdb" else ("usetype", "comtype")
-        for field in fields:
-            raw = "${" + provider + "[" + field + "]}"
-            clear_missing_types.append(f"if [[ -z {raw} || {raw} == null ]]; then unset '{provider}[s{field}]'; fi")
-    replacements = {
-        "db_maxmind(){": retry + "\ndb_maxmind(){",
-        'curl $CurlARG -Ls -$1 -m 10 "https://ipinfo.check.place/$IP?lang=$YY"':
-            """aster_provider_json "$1" "https://ipinfo.check.place/$IP?lang=$YY" '(.ASN // .Country) | type == "object"' no""",
-        'curl $CurlARG -sL -$1 -m 10 "https://ipinfo.check.place/$IP?db=scamalytics"':
-            """aster_provider_json "$1" "https://ipinfo.check.place/$IP?db=scamalytics" '.scamalytics.scamalytics_score | tonumber?'""",
-        'curl $CurlARG -sL -$1 -m 10 "https://ipinfo.check.place/$IP?db=abuseipdb"':
-            """aster_provider_json "$1" "https://ipinfo.check.place/$IP?db=abuseipdb" '.data.abuseConfidenceScore | tonumber?'""",
-        # DB-IP's /self score describes the connection's address rather
-        # than accepting the measured address in the query.
-        'local tmpcurlarg="$CurlARG"\nif [[ $IP == *:* ]];then\ntmpcurlarg=""\nfi': 'local tmpcurlarg="-$1 $CurlARG"',
-        '\ndb_dbip\n': '\ndb_dbip $2\n',
-        '[[ -n ${ipapi[scorenum]} ]]&&ipapi[score]=':
-            r'[[ ${ipapi[scorenum]} =~ ^[0-9]+([.][0-9]+)?$ || ${ipapi[scorenum]} =~ ^[.][0-9]+$ ]]&&ipapi[score]=',
-        'local head_updates=""': "\n".join(clear_missing_types) + '\nlocal head_updates=""',
-    }
-    for original, replacement in replacements.items():
-        if source.count(original) != 1:
-            return False
-        source = source.replace(original, replacement)
-    source = source.replace("\ncheck_connectivity\nread_ref\n", "\n")
-    startup = '\nshow_ad\n[[ $IPV4work'
-    discovery = "\nget_ipv4\nget_ipv6\nis_valid_ipv4 $IPV4\nis_valid_ipv6 $IPV6\nget_opts"
-    if source.count(startup) != 1 or source.count(discovery) != 1:
-        return False
-    source = source.replace(startup, '\n[[ $IPV4work')
-    source = source.replace(discovery, '\n[[ $1 != -6 ]] && get_ipv4\n[[ $1 != -4 ]] && get_ipv6\nis_valid_ipv4 $IPV4\nis_valid_ipv6 $IPV6\nget_opts')
-    clean = source.find("clean_ansi(){\n")
-    after_clean = source.find("\nfactor_bool(){", clean)
-    save = 'ipjson=$(echo "$ipjson"|jq "$head_updates$basic_updates$type_updates$score_updates$factor_updates$media_updates$mail_updates.")'
-    if clean < 0 or after_clean < 0 or source.count(save) != 1:
-        return False
-    # GNU and BusyBox sed interpret a replacement containing \x1b differently.
-    # Feed sed a literal escape byte and omit unrelated metadata from the JSON.
-    source = source[:clean] + r"""clean_ansi(){
-local value=${1//\\033/$'\033'}
-printf '%s' "$value" | sed -e $'s|\033\\[[0-9;]*m||g' -e 's/^[[:space:]]*//; s/[[:space:]]*$//'
-}""" + source[after_clean:]
-    # Pass codes as data. Never re-enable the upstream metadata projection
-    # (IP, coordinates, map URL, etc.). IPinfo's abuse contact is not a registry.
-    source = source.replace(save, r"""local aster_mode=full used="${maxmind[countrycode]}" registered="${maxmind[regcountrycode]}"
-if [[ $mode_lite == 1 ]]; then
-    aster_mode=lite
-    used="${ipinfo[countrycode]}"
-    registered=""
-fi
-ipjson=$(printf '%s' "$ipjson" | jq --arg mode "$aster_mode" --arg used "$used" --arg registered "$registered" \
-    "$type_updates$score_updates$media_updates.Head.Mode = \$mode | .Info = {used: \$used, registered: \$registered}")""")
-    script.write_text(source)
-    return True
+def stance_services(payload, names):
+    services = {}
+    for name in names:
+        row = object_or_empty(payload.get(name))
+        status = row.get("status")
+        service = {"status": status if status in STANCE_STATES else "unknown"}
+        region = stance_region(row.get("region"))
+        if region:
+            service["region"] = region
+        if row.get("method") in ("native", "dns"):
+            service["method"] = row["method"]
+        detail = stance_text(row.get("detail"))
+        if detail:
+            service["detail"] = detail
+        services[name] = service
+    return services
 
 
-def run_ip_checks(root, family, env):
-    script, target = root / "ip.sh", root / "result.json"
-    if not download(IP_SCRIPT, script, env):
-        return {}, "IPQuality 脚本下载或校验失败"
-    if not select_ip_checks(script):
-        return {}, "IPQuality 脚本入口不兼容"
-    code, _, _ = execute(["bash", str(script), "-" + family, "-n", "-p", "-E", "-o", str(target)],
-                         timeout=150, env=env, cwd=str(root), input_text="")
-    # The IPv4-only run can exit on a false IPv6 condition after writing JSON.
-    if code in (0, 1, 124) and target.is_file() and target.stat().st_size <= MAX_SCRIPT:
-        try:
-            report = object_or_empty(json.loads(target.read_text()))
-            if report:
-                return report, ""
-        except (ValueError, OSError):
-            pass
-    return {}, "IPQuality 执行超时" if code == 124 else "IPQuality 未返回有效的 JSON"
+def stance_media(report):
+    unlock = object_or_empty(report.get("unlock"))
+    suite = unlock.get("regionalSuite")
+    extra = object_or_empty(unlock.get("regional"))
+    data = {"version": STANCE_VERSION,
+            "global": stance_services(object_or_empty(unlock.get("global")), GLOBAL_SERVICES),
+            "ai": stance_services(object_or_empty(unlock.get("ai")), AI_SERVICES)}
+    if suite in ("US", "GB", "HK", "TW", "JP", "CN", "SG", "KR", "AU", "EU_DE", "EU_FR", "EU_GEN", "GEN"):
+        names = [name for name in extra if name not in ("constructor", "prototype", "toString") and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9. +/-]{0,23}", name)][:12]
+        data.update(regionalSuite=suite, regional=stance_services(extra, names))
+    return data
 
 
-def ip_result(report, diagnostic):
-    values, scores = ip_rows(report), risk_scores(report)
-    mode = object_or_empty(report.get("Head")).get("Mode")
-    info = object_or_empty(report.get("Info"))
-    fields = ("used",) if mode == "lite" else ("used", "registered")
-    location = {key: code for key in fields if (code := country_code(info.get(key)))}
-    db_ip = read_score(object_or_empty(report.get("Score")).get("DBIP"))
-    if db_ip not in ("0", "50", "100"):
-        db_ip = None
-    if not values and not scores and db_ip is None and not location:
-        return {"kind": "ip-quality", "state": "failed", "diagnostic": diagnostic or "该地址族未返回可识别的 IP 质量数据"}
-    missing_providers = [name for name in PROVIDERS if not values.get(name, {}).get("usage")
-                         or (name != "AbuseIPDB" and not values.get(name, {}).get("company"))]
-    missing_scores = [name for name in RISK_PROVIDERS if name not in scores]
-    issues = [diagnostic] if diagnostic else []
-    if mode == "lite":
-        issues.append("IPQuality 对该地址族使用 Lite 模式，跳过 IP2Location、Scamalytics 和 AbuseIPDB")
-    if missing_providers:
-        issues.append("缺少部分 IP 类型：" + "、".join(missing_providers))
-    if missing_scores:
-        issues.append("未取得评分：" + "、".join(missing_scores))
-    return {"kind": "ip-quality", "state": "partial" if issues else "ok", "providers": values,
-            "diagnostic": "。".join(issues), **({"riskScores": scores} if scores else {}),
-            **({"ipLocation": location} if location else {}),
-            **({"ipMode": mode} if mode in ("full", "lite") else {}),
-            **({"dbIpScore": db_ip} if db_ip is not None else {})}
+def stance_tables(text):
+    # The JSON export omits sections 2 and 4. The pinned console format uses
+    # an explicit placeholder for every missing value. Never shift columns.
+    types, factors = {}, {}
+    labels = {"地区": "region", "代理": "proxy", "Tor": "tor", "VPN": "vpn",
+              "服务器": "server", "滥用": "abuse", "机器人": "bot"}
+    for line in text.splitlines():
+        label, _, body = line.strip().partition("：")
+        cells = body.split()
+        if label in ("使用类型", "公司类型") and len(cells) == 6:
+            types["usage" if label == "使用类型" else "company"] = [v if v in PROVIDER_TYPES else None for v in cells]
+        if label in labels and len(cells) == 7 and labels[label] not in factors:
+            if label == "地区":
+                factors["region"] = [stance_region(v.strip("[]")) or None for v in cells]
+            else:
+                factors[labels[label]] = [{"是": True, "否": False}.get(v) for v in cells]
+    return types, factors
 
 
-def media_result(report, output, issues, direct=None):
-    rows, evidence = media_rows(output, object_or_empty(report.get("Media")))
-    # The old Claude check treats network errors as "No". Keep it out of
-    # the verdict. The other two secondary checks supply location only.
-    hints = {}
-    for line in ANSI.sub("", output).splitlines():
-        label, _, value = line.strip().partition(":")
-        name = {"google gemini location": "Gemini", "spotify region": "Spotify"}.get(label.lower())
-        region = country_code(value)
-        if name and region:
-            hints[name] = region
-    for name, observation in (direct or {}).items():
-        rows[name], check = ai_verdict(name, observation, hints.get(name), issues)
-        evidence.setdefault(name, {})["service"] = check
-    for name, hint in hints.items():
-        observation = media_observation("region", hint)
-        evidence.setdefault(name, {})["regionRestriction"] = observation
-        if name not in (direct or {}):
-            row = rows.setdefault(name, observation)
-            if row.get("region") and row["region"] != hint:
-                issues.append(name + " 地区不一致，采用服务端结果")
-
-    for name, row in rows.items():
-        if row["status"] == "region":
-            issues.append("IGAudio 未取得样本音乐静音标记" if name == "InstagramAudio" else name + " 仅识别到地区")
-    conflicts = []
-    for name, sources in evidence.items():
-        main, secondary = sources.get("mihomoQuality"), sources.get("regionRestriction")
-        if main and secondary and all(row["status"] not in ("unknown", "failed", "region") for row in (main, secondary)):
-            if main["status"] != secondary["status"] or (main.get("region") and secondary.get("region") and main["region"] != secondary["region"]):
-                conflicts.append(name)
-    missing = [name for name in (*SERVICES.values(), *MEDIA_GROUPS["social"], *DIRECT_SERVICES) if name not in rows]
-    missing_metadata = [name for name, row in rows.items() if name not in DIRECT_SERVICES and
-                        row["status"] == "unlocked" and (not row.get("region") or not row.get("mode"))]
-    if missing:
-        issues.append("未能确认：" + "、".join(missing))
-    if missing_metadata:
-        issues.append("缺少地区或方式：" + "、".join(missing_metadata))
-    if conflicts:
-        issues.append("两套脚本判定不同，采用 mihomoQ/IPQuality：" + "、".join(conflicts))
-    has_result = any(row["status"] not in ("failed", "unknown") for row in rows.values())
-    return {"kind": "media-unlock", "state": "failed" if not has_result else "partial" if issues else "ok",
-            "diagnostic": "。".join(issues), **({"services": rows} if rows else {}),
-            **({"mediaEvidence": evidence} if evidence else {})}
+def stance_mail(raw, text):
+    if not isinstance(raw, dict):
+        return {}
+    mail = {}
+    for field, choices in (("port25Outbound", ("ok", "block", "reject", "proxy_deny")),
+                           ("fcrdns", ("pass", "dyn", "mismatch_dyn", "mismatch", "missing"))):
+        if raw.get(field) in choices:
+            mail[field] = raw[field]
+    dnsbl = object_or_empty(raw.get("dnsbl"))
+    if all(type(dnsbl.get(k)) is int and 0 <= dnsbl[k] <= 100 for k in ("checked", "clean", "marked", "listed")):
+        mail["dnsbl"] = {k: dnsbl[k] for k in ("checked", "clean", "marked", "listed")}
+    section = text.partition("六、邮局连通性及邮件信誉检测")[2]
+    if "本机已监听25端口" in section:
+        mail["listening"] = True
+    mx = {name: {"-": "block", "+": "ok", "!": "reject"}[flag]
+          for flag, name in re.findall(r"([+!-])(\w+)", section) if name in MAIL_SERVICES}
+    if "所有测试邮局远端 25 端口均不可达" in section:
+        mx = dict.fromkeys(MAIL_SERVICES, "block")
+    if mx:
+        mail["delivery"] = mx
+    platforms = {}
+    for name in ("Spamhaus", "Blocklist.de", "StopForumSpam", "MXToolbox"):
+        match = re.search(re.escape(name) + r":([A-Za-z0-9./_+,-]+(?:\([A-Za-z0-9./_+, -]+\))?)", section)
+        if match and stance_text(match[1], 80):
+            platforms[name] = match[1][:80]
+    if platforms:
+        mail["platforms"] = platforms
+    hits = section.partition("命中黑名单：")[2].partition("====")[0]
+    names = [n for n in re.split(r"[,\s]+", hits) if re.fullmatch(r"[A-Za-z0-9.-]{1,90}\.[A-Za-z]{2,12}", n)]
+    if names:
+        mail["hits"] = names[:40]
+    return mail
 
 
-def home_diagnostics(kind, family, browser_check=False, ai_review=True):
+def stance_quality(report, terminal):
+    basic = object_or_empty(report.get("basic"))
+    text = ANSI.sub("", terminal)
+    types, factors = stance_tables(text.partition("五、流媒体")[0])
+    fields = {"asn": 16, "organization": 180, "prefixAssignment": 360, "leasePlatform": 80,
+              "prefixHistory": 2048, "city": 120, "timezone": 64}
+    info = {k: value for k, size in fields.items() if (value := stance_text(basic.get(k), size))}
+    if not re.fullmatch(r"AS[0-9]{1,10}", info.get("asn", "")):
+        info.pop("asn", None)
+    if basic.get("ownership") in ("dual_isp", "isp", "single_isp_hosting", "hosting"):
+        info["ownership"] = basic["ownership"]
+    if isinstance(basic.get("isNative"), bool):
+        info["isNative"] = basic["isNative"]
+    for k in ("countryCode", "registeredCountryCode"):
+        if stance_region(basic.get(k)):
+            info[k] = stance_region(basic[k])
+    for key, prop in (("googleGeo", "location"), ("metaGeo", "country")):
+        geo = object_or_empty(basic.get(key))
+        value = " ".join(filter(None, (stance_region(geo.get("countryCode")), stance_text(geo.get(prop)))))
+        if value:
+            info[key] = value
+    point = re.search(r"地图：\s*https://maps\.google\.com/\?q=(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)", text)
+    if point and abs(float(point[1])) <= 90 and abs(float(point[2])) <= 180:
+        info["coordinates"] = point[1] + "," + point[2]
+    head = object_or_empty(report.get("head"))
+    if isinstance(head.get("ip"), str) and re.fullmatch(r"(?:\d{1,3}\.\d{1,3}\.\*\.\*|[\da-fA-F]{1,4}:[\da-fA-F]{1,4}:(?:\*:){5}\*)", head["ip"]):
+        info["maskedIp"] = head["ip"]
+    scores = object_or_empty(report.get("scores"))
+    risk = {k: scores[v] for k, v in SCORES.items() if type(scores.get(v)) in (int, float) and 0 <= scores[v] <= 100}
+    return {"version": STANCE_VERSION, "basic": info, "types": types, "scores": risk, "factors": factors,
+            "mail": stance_mail(report.get("mail"), text)}
+
+
+def run_stance(root, family, env, with_mail):
+    script, out = root / "ip.sh", root / "report.ansi"
+    if not download(STANCE_SCRIPT, script, env):
+        raise ValueError("Stance 脚本下载或 SHA-256 校验失败")
+    # -I disables upstream image uploads. Never install packages from a job.
+    command = ["bash", str(script), "-" + family, "-I", "-n", "-j", "-l", "cn", "-o", str(out)]
+    if not with_mail:
+        command.append("-S")
+    code, output, _ = execute(command, timeout=150, env=env, cwd=str(root), input_text="")
+    if code in (40, 60):
+        raise ValueError("未检测到 IPv" + family + " 公网出口")
+    if code:
+        raise ValueError({124: "Stance 执行超时", 130: "检测已取消"}.get(code, "Stance 执行失败"))
+    if len(output) > MAX_SCRIPT:
+        raise ValueError("Stance 报告过大")
+    try:
+        report = json.loads(output)
+    except (ValueError, RecursionError):
+        raise ValueError("Stance JSON 格式无效") from None
+    head = object_or_empty(object_or_empty(report).get("head"))
+    if head.get("version") != STANCE_VERSION or head.get("stack") != "IPv" + family:
+        raise ValueError("Stance 版本或地址族不匹配")
+    text = out.read_text(errors="replace") if out.is_file() and out.stat().st_size <= MAX_SCRIPT else ""
+    quality, media = stance_quality(report, text), stance_media(report)
+    stamp = head.get("time")
+    if isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} CST", stamp):
+        quality["reportedAt"] = media["reportedAt"] = stamp
+    return quality, media
+
+
+def home_diagnostics(kind, family, *, batch="", with_mail=False, browser=False):
     if kind not in HOME_DIAGNOSTIC_OPERATIONS or family not in ("4", "6"):
         raise ValueError("主页检测类型或地址族无效")
     failed = {"kind": kind, "state": "failed"}
     if not home_diagnostics_supported():
-        return {**failed, "diagnostic": "测量端缺少 bash、curl、jq、Python 3、bc 或 dig"}
+        return {**failed, "diagnostic": "探测器缺少 Stance 检测依赖"}
+    ip = kind == "ip-quality"
     try:
         with tempfile.TemporaryDirectory(prefix="aster-home-") as directory:
             root = Path(directory)
             env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": directory, "TMPDIR": directory,
                    "LC_ALL": "C", "TERM": "dumb"}
-            if kind == "ip-quality":
-                return ip_result(*run_ip_checks(root, family, env))
-            report, diagnostic = run_mihomo_checks(root, family, env)
-            issues = [diagnostic] if diagnostic else []
-            output = ""
-            # Run the additional service checks alongside the existing regional
-            # script within the same task deadline, with bounded concurrency.
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                event = getattr(_task_local, "cancel", None)
-                # Older controllers reject the extra evidence fields.
-                jobs = {name: (pool.submit(assess_service, name, family, env, root, event, browser_check) if ai_review
-                               else pool.submit(probe_service, name, family, env, root, event))
-                        for name in DIRECT_SERVICES if not cancelled()}
-                script = root / "region.sh"
-                if cancelled():
-                    return {**failed, "diagnostic": "检测已取消"}
-                if not download(MEDIA_SCRIPT, script, env):
-                    issues.append("RegionRestrictionCheck 下载或校验失败")
-                elif not select_media_checks(script, family):
-                    issues.append("RegionRestrictionCheck 入口不兼容")
-                else:
-                    code, output, _ = execute(["bash", str(script), "-E", "-M", family, "-S", "force6"], timeout=95, env=env,
-                                              cwd=directory, input_text="")
-                    if code:
-                        issues.append("RegionRestrictionCheck 执行超时" if code == 124 else "RegionRestrictionCheck 未正常结束")
-            return media_result(report, output, issues, {name: job.result() for name, job in jobs.items()})
-    except (OSError, ValueError):
-        return {**failed, "diagnostic": "主页检测执行失败"}
+            # The worker claims diagnostics serially. Retain only the other
+            # half of a same-batch result, scoped to suite/node and IP family.
+            now = time.monotonic()
+            for key, (expiry, _) in list(_merged_checks.items()):
+                if expiry <= now:
+                    del _merged_checks[key]
+            cached = _merged_checks.pop((batch, family, kind), None) if batch else None
+            if cached:
+                data = cached[1]
+            else:
+                quality, media = run_stance(root, family, env, ip or with_mail)
+                data = quality if ip else media
+                if batch and not cancelled() and (ip or with_mail):
+                    other = "media-unlock" if ip else "ip-quality"
+                    if len(_merged_checks) >= 8:
+                        _merged_checks.pop(next(iter(_merged_checks)))
+                    _merged_checks[batch, family, other] = (time.monotonic() + 900, media if ip else quality)
+            issues, state = [], "ok"
+            if ip:
+                if not (data["scores"] or data["basic"].get("asn") or data["basic"].get("countryCode") or
+                        any(any(row) for row in data["types"].values())):
+                    return {**failed, "diagnostic": "Stance 未返回可用 IP 质量数据"}
+                if len(data["types"]) != 2 or len(data["factors"]) != 7:
+                    issues.append("部分类型或风险因子未返回")
+                if not data["scores"]:
+                    issues.append("未返回风险评分")
+            else:
+                rows = {**data["global"], **data["ai"], **data.get("regional", {})}
+                missing = [key for key, row in rows.items() if row["status"] in ("unknown", "bad")]
+                if len(missing) == len(rows):
+                    state = "failed"
+                if missing:
+                    issues.append("未取得判定：" + "、".join(missing))
+                if browser:
+                    # A browser observation is supplemental evidence only.
+                    for name in BROWSER_HOSTS:
+                        if data["ai"][name]["status"] in ("unknown", "bad", "captcha") and not cancelled():
+                            data.setdefault("browser", {})[name] = browser_check(name, family, env)
+            if cancelled():
+                return {**failed, "diagnostic": "检测已取消"}
+            if state == "ok" and issues:
+                state = "partial"
+            return {"kind": kind, "state": state,
+                    "stance": data, "diagnostic": "。".join(issues)}
+    except (OSError, ValueError) as error:
+        return {**failed, "diagnostic": str(error) if type(error) is ValueError else "Stance 执行环境异常"}
 
 
 def measure(job):
@@ -1796,8 +1266,13 @@ def measure(job):
     if not isinstance(options, dict):
         raise ValueError("测量参数无效")
     if job["operation"] in HOME_DIAGNOSTIC_OPERATIONS:
-        return home_diagnostics(job["operation"], options.get("family"), options.get("browserCheck") is True,
-                                options.get("aiReview") is True)
+        if options.get("stance") is not True:
+            return {"kind": job["operation"], "state": "failed", "diagnostic": "请先更新网络观测插件以接收 Stance 报告"}
+        group = options.get("stanceBatch")
+        scope = (job.get("nodeUuid"), job.get("policyId"), group)
+        batch = scope if all(isinstance(v, str) and 0 < len(v) <= 128 for v in scope) else None
+        return home_diagnostics(job["operation"], options.get("family"), batch=batch,
+                                browser=options.get("browserCheck") is True, with_mail=options.get("withMail") is True)
     if options.get("reportVersion") == 3 and job["operation"] in {"benchmark", "iperf-speed", "route"}:
         address = resolve_ip(job["target"], options)
         ip = ipaddress.ip_address(address)

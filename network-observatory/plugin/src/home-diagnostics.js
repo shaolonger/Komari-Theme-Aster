@@ -1,4 +1,5 @@
 const path = require("path"), fs = require("fs");
+const { validateStance, publicStance } = require("./stance.js");
 const { UUID } = require("./model.js");
 const { jsonState } = require("./json-state.js");
 
@@ -69,6 +70,12 @@ function mediaRow(row, name, source) {
 function validateDiagnostics(data, kind) {
   if (!DIAGNOSTICS.includes(kind)) return;
   const ip = kind === "ip-quality", rows = data[ip ? "providers" : "services"];
+  if (data.stance !== undefined) {
+    validateStance(data.stance, ip);
+    if (Object.keys(data).some(key => !["kind", "state", "diagnostic", "stance"].includes(key)))
+      throw new Error("Stance 结果不能混入旧来源");
+    return;
+  }
   if (data.ipLocation !== undefined && (!ip || !object(data.ipLocation) || !Object.keys(data.ipLocation).length ||
       Object.entries(data.ipLocation).some(([field, value]) => !["used", "registered"].includes(field) || !region(value))))
     throw new Error("IP 地区格式无效");
@@ -147,6 +154,10 @@ function homeDiagnosticsStore(root, isMissingFile) {
     const rows = {};
     try {
       validateDiagnostics(data, kind);
+      if (data.stance) {
+        store.write({ ...all, [kind]: { ...families, [family]: { at, state: data.state, order, stance: data.stance } } });
+        return;
+      }
       if (data.state !== "failed") {
         for (const [name, value] of Object.entries(data[field])) rows[name] = ip
           ? { usage: value.usage, company: value.company, score: value.score }
@@ -173,7 +184,7 @@ function homeDiagnosticsStore(root, isMissingFile) {
     }
   }
 
-  function summary(settings, workers, visible, display) {
+  function summary(settings, workers, visible, display, admin = false) {
     const nodes = {};
     for (const section of SECTIONS) {
       if (display?.[section] === false) continue;
@@ -191,6 +202,7 @@ function homeDiagnosticsStore(root, isMissingFile) {
         const keys = ["4", "6"].filter(family => families[family]);
         node[section] = Object.fromEntries(keys.map(family => {
           const { order: _order, ...value } = families[family];
+          if (value.stance && !admin) value.stance = publicStance(value.stance);
           return [family, value];
         }));
       }

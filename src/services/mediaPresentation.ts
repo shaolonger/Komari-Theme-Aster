@@ -22,7 +22,7 @@ const mediaRules = {
 const regionSources = { "claude-trace": "Claude 同地址族入口", page: "服务页面", "region-restriction": "RegionRestrictionCheck" };
 const policies = { supported: "官方支持该地区", unlisted: "未列入官方支持地区", workspace: "仅限 Workspace", subregion: "部分地区例外" };
 const apiSignals = { failed: "请求失败", unconfirmed: "未获得明确的认证响应", "auth-required": "服务要求身份认证" };
-const browserSignals = {
+export const browserSignals = {
   restricted: "页面明确限制地区", "rate-limited": "页面提示限流", challenge: "仍需人工验证",
   composer: "已显示对话输入框", login: "已显示登录入口", unknown: "未识别到明确页面",
   error: "启动或加载失败，请检查浏览器及沙箱环境", timeout: "检测超时",

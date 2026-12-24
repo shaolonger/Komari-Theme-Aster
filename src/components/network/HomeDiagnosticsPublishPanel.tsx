@@ -6,7 +6,7 @@ import { matchesNodeSearch } from "@/utils/nodeSearch";
 
 const descriptions: Record<DiagnosticSection, string> = {
   "traffic-reset": "通过新版 VPS 探测器上报可读取的 Komari Agent 月重置周期。需要 Agent 以 --month-rotate 启动。",
-  "ip-capability": "在同一卡片展示各地址族的 IP 质量、风险评分和流媒体及 AI 解锁结果。请先在检测方案中启用对应检测。",
+  "ip-capability": "启用两项检测后，Stance 将分别报告 IPv4 和 IPv6 的类型、评分、风险因子、邮件信誉和解锁结果。网段历史、坐标等详细信息仅管理员可见。",
 };
 const displayLabels = { "traffic-reset": "流量重置", "ip-capability": "IP能力" } as const;
 

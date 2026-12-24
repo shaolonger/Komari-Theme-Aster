@@ -22,12 +22,12 @@ describe("AI availability evidence", () => {
       "4": { at: "2026-12-13T12:00:00Z", state: "partial", services: { Claude: { status: "region-supported", region: "US", check } } },
       "6": { at: "2026-12-13T12:00:00Z", state: "partial", services: { Claude: { status: "challenge" } } },
     } } }).sample["media-unlock"];
-    const tooltip = mediaTooltip("Claude", node?.["4"]?.services.Claude);
+    const tooltip = mediaTooltip("Claude", node?.["4"]?.services?.Claude);
     for (const part of ["地区支持", "需验证", "HTTP 403", "美国", "官方支持", "2026-12-13", "未验证账号"]) {
       expect(tooltip).toContain(part);
     }
     expect(tooltip).not.toContain("解锁");
-    expect(mediaTooltip("Claude", node?.["6"]?.services.Claude)).not.toContain("美国");
+    expect(mediaTooltip("Claude", node?.["6"]?.services?.Claude)).not.toContain("美国");
   });
 
   it("accepts prior direct results and distinguishes the new conditions from access", () => {

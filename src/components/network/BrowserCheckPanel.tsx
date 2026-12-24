@@ -39,7 +39,7 @@ export function BrowserCheckPanel({ catalog }: { catalog: ReportCatalog }) {
   }
 
   return <div className="network-form">
-    <p>默认关闭。勾选的 VPS 在「流媒体和AI解锁检测」无法确认 Claude 或 Meta AI 网页状态时，才会启动临时浏览器复核。仅检查公开页面，不登录或发送对话。</p>
+    <p>默认关闭。勾选的 VPS 在「流媒体和AI解锁检测」无法确认 Claude 或 Meta AI 网页状态时，才会启动临时浏览器复核。浏览器结果单独列在判定依据中，不改写 Stance 的结论。仅检查公开页面，不登录或发送对话。</p>
     <p className="report-caption">需在 VPS 预装 Chromium 或 Google Chrome。检测会增加内存和时间开销，浏览器不可用时保留轻量检测结果。下方显示最近一次心跳上报的环境。</p>
     <label>搜索 VPS（已开启 {checked.length} 台）<input type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
     {nodes.length ? <div className="home-speeds-publish-nodes">

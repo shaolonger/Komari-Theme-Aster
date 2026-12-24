@@ -1,0 +1,268 @@
+{
+  "ip": {
+    "version": "v2026.12.23",
+    "basic": {
+      "asn": "AS701",
+      "organization": "Example",
+      "ownership": "dual_isp",
+      "isNative": true,
+      "countryCode": "US",
+      "registeredCountryCode": "US",
+      "googleGeo": "US United States",
+      "metaGeo": "US 美国",
+      "coordinates": "37.15,-76.539",
+      "maskedIp": "198.51.*.*",
+      "prefixHistory": "ARIN 198.51.*.*/16 · Example Net (2017.07 至今)",
+      "prefixAssignment": "198.51.*.*/16 · Example Network",
+      "city": "Virginia Beach",
+      "timezone": "America/New_York"
+    },
+    "types": {
+      "usage": [
+        "家宽代理",
+        "商业",
+        "家宽",
+        "机房",
+        "家宽",
+        "手机"
+      ],
+      "company": [
+        null,
+        "家宽",
+        null,
+        "家宽",
+        "家宽",
+        null
+      ]
+    },
+    "scores": {
+      "Scamalytics": 4,
+      "IPForAI": 0,
+      "IPPure": 42,
+      "IPQuery": 85
+    },
+    "factors": {
+      "region": [
+        "US",
+        null,
+        "US",
+        null,
+        "US",
+        null,
+        null
+      ],
+      "proxy": [
+        false,
+        null,
+        null,
+        null,
+        true,
+        null,
+        null
+      ],
+      "tor": [
+        false,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "vpn": [
+        false,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null
+      ],
+      "server": [
+        false,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "abuse": [
+        false,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "bot": [
+        false,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    "mail": {
+      "port25Outbound": "block",
+      "fcrdns": "pass",
+      "dnsbl": {
+        "checked": 1,
+        "clean": 0,
+        "marked": 0,
+        "listed": 1
+      },
+      "delivery": {
+        "Gmail": "block",
+        "Outlook": "block",
+        "Yahoo": "block",
+        "Apple": "block",
+        "Proton": "block",
+        "Fastmail": "block",
+        "GMX": "block",
+        "MailRU": "block",
+        "QQ": "block",
+        "163": "block"
+      },
+      "platforms": {
+        "Spamhaus": "OK",
+        "MXToolbox": "0/59"
+      },
+      "hits": [
+        "b.example.org"
+      ]
+    }
+  },
+  "media": {
+    "version": "v2026.12.23",
+    "global": {
+      "TikTok": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "DisneyPlus": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Netflix": {
+        "status": "yes",
+        "region": "US",
+        "method": "dns"
+      },
+      "YouTube": {
+        "status": "cn",
+        "region": "CN"
+      },
+      "AmazonPrimeVideo": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Spotify": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Reddit": {
+        "status": "no"
+      }
+    },
+    "ai": {
+      "ChatGPT": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Claude": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Gemini": {
+        "status": "yes",
+        "region": "US",
+        "method": "native",
+        "detail": "United States"
+      },
+      "Grok": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "MetaAI": {
+        "status": "captcha"
+      }
+    },
+    "regionalSuite": "US",
+    "regional": {
+      "HBO Max": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Hulu": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Peacock": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Paramnt+": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Discover": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "AMC+": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Sling TV": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Fubo TV": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Tubi TV": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Pluto TV": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "Philo": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      },
+      "BritBox": {
+        "status": "yes",
+        "region": "US",
+        "method": "native"
+      }
+    },
+    "browser": {
+      "MetaAI": "challenge"
+    }
+  }
+}
