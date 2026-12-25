@@ -116,7 +116,11 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   })()`), "Crystal overflow menu lost Dense node actions");
   await click(`${card} .dense-node-actions summary`);
 
-  setFixture({ nodes: 4, crystalControls: true });
+  setFixture({ nodes: 4, crystalControls: true, crystalNodeOverrides: {
+    "node-1": { currency: "¥", price: 129.9 },
+    "node-2": { currency: "CAD", price: 123456.78, billing_cycle: 180 },
+    "node-3": { price: 0, expired_at: "" },
+  } });
   await cdp.call("Page.reload");
   await waitFor(`${card} .crystal-network-controls .aurora-check button`);
   await click(`${card} .dense-node-actions summary`);
@@ -163,8 +167,26 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
           const cells=[...card.querySelectorAll('.crystal-network-row > *, .crystal-resource-value')];
           const controls=[...card.querySelectorAll('.crystal-network-controls .aurora-city,.crystal-network-controls .aurora-check > button')].map(el=>el.getBoundingClientRect());
           const header=[...card.querySelector('.crystal-header').children].map(el=>el.getBoundingClientRect());
+          const stats=[...card.querySelectorAll('.crystal-stats > div > span')];
+          const resources=[...card.querySelectorAll('.crystal-resource-value')].map(el=>el.getBoundingClientRect());
+          const near=(a,b)=>Math.abs(a-b)<.5;
+          const statsAligned=stats.map(row=>row.firstElementChild.textContent).join('|')==='上行|下行|已发|已收|剩余|续费|TCP|UDP' &&
+            stats.every((row,i)=>{
+              const column=resources[Math.floor(i/2)];
+              const value=row.lastElementChild;
+              return near(row.firstElementChild.getBoundingClientRect().left,column.left) &&
+                near(value.getBoundingClientRect().right,column.right) &&
+                near(value.getBoundingClientRect().top,stats[i%2].lastElementChild.getBoundingClientRect().top) &&
+                value.scrollWidth<=value.clientWidth+1;
+            });
+          const prices=[1,2,3].map(i=>document.querySelector('.crystal-card[data-node="node-'+i+'"] .crystal-billing > span:last-child'));
+          const priceFits=prices[0].title==='¥129.90/月' && prices[0].lastElementChild.scrollWidth<=prices[0].lastElementChild.clientWidth+1 &&
+            prices[1].title==='CAD123,456.78/半年' && prices[2].lastElementChild.textContent==='--' &&
+            prices.every(el=>near(el.getBoundingClientRect().height,stats[5].getBoundingClientRect().height) && el.scrollWidth<=el.clientWidth+1);
           return {
             width: innerWidth, card: Math.round(bounds.width),
+            statsAligned, priceFits,
+            ...(!priceFits && {prices:prices.map(row=>[row.title,row.offsetHeight,row.lastElementChild.clientWidth,row.lastElementChild.scrollWidth])}),
             aligned: cells.every(cell=>cell.getBoundingClientRect().right<=bounds.right && cell.scrollWidth<=cell.clientWidth+1),
             overflow: document.documentElement.scrollWidth>innerWidth,
             equalControls: controls.length===3 && controls.every(el=>el.height>=26 && Math.abs(el.height-controls[0].height)<.5 && Math.abs(el.y-controls[0].y)<.5),
@@ -172,7 +194,7 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
             standard: card.textContent.includes('最近测速') && !!card.querySelector('.crystal-tags'),
           };
         })()`);
-        failGate(geometry.aligned && !geometry.overflow && geometry.equalControls && geometry.singleHeader && geometry.standard === (mode === "standard"),
+        failGate(geometry.statsAligned && geometry.priceFits && geometry.aligned && !geometry.overflow && geometry.equalControls && geometry.singleHeader && geometry.standard === (mode === "standard"),
           `Crystal ${scheme} ${mode} layout at ${width}px: ${JSON.stringify(geometry)}`);
         if (width === 1910 || width === 390) {
           const before = await cdp.value(cardGeometry);
@@ -202,6 +224,7 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   }
 
   setFixture({
+    crystalNodeOverrides: undefined,
     auroraOffline: true,
     auroraSpeedFamilies: ["6"],
     auroraRouteFamilies: ["4"],
@@ -221,7 +244,8 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
     const labels=node=>[...node.querySelectorAll('.crystal-network-name')].map(label=>label.textContent).join('|');
     const privateRow=nodes[1].querySelector('a[href*="pingTasks=7"]').closest('.crystal-network-row');
     const longLabel=nodes[3].querySelector('.crystal-network-name');
-    return labels(nodes[0])==='电信' &&
+    return [...nodes[0].querySelectorAll('.crystal-live strong')].every(el=>el.textContent==='--') &&
+      !nodes[0].querySelector('.crystal-live small') && labels(nodes[0])==='电信' &&
       labels(nodes[1])==='机房网关|电信 IPv6|内网 IPv4' &&
       labels(nodes[2])==='' &&
       labels(nodes[3])==='广州电信·跨境链路-LongProbeName|移动|电信|联通' &&
@@ -480,7 +504,7 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
 
 
   const longName = 'long-datacenter-node.central-europe.ipv6.tier-3.compute-instance-00001';
-  setFixture({ nodes: 24, crystalLongName: longName });
+  setFixture({ nodes: 24, crystalNodeOverrides: { "node-0": { name: longName } } });
   await metric(1440, 900);
   await cdp.call("Page.reload");
   await waitFor(".cupertino-assets");
@@ -532,7 +556,7 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
     }
     await click(".home-overview-close");
   }
-  setFixture({ nodes: 4, crystalLongName: undefined, comprehensive: true });
+  setFixture({ nodes: 4, crystalNodeOverrides: undefined, comprehensive: true });
   await metric(1440, 900);
   for (const [view, left, right] of [
     ['traffic', '.instance-chart-workspace', '.cupertino-system-panel'],

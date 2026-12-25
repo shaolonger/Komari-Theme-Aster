@@ -1,6 +1,6 @@
 import { memo, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
-import { ArrowDown, ArrowUp, Ellipsis } from "lucide-react";
+import { Ellipsis } from "lucide-react";
 import { Flag } from "@/components/ui/Flag";
 import { OsLogo } from "@/components/ui/OsLogo";
 import { useLuminousFavorites } from "@/hooks/useLuminousFavorites";
@@ -12,6 +12,21 @@ import "@/styles/aurora.css";
 import "@/styles/crystal-card.css";
 
 const MISSING = "--";
+
+function CrystalStat({ label, value, unit, title, tone }: {
+  label: string;
+  value: string | number;
+  unit?: string;
+  title?: string;
+  tone?: "green" | "blue";
+}) {
+  return (
+    <span title={title ?? `${label} ${value}`}>
+      <span>{label}</span>
+      <strong data-tone={value === MISSING ? "muted" : tone}>{value}{unit && <small> {unit}</small>}</strong>
+    </span>
+  );
+}
 
 export default memo(function CrystalNodeCard({ uuid, compact }: { uuid: string; compact: boolean }) {
   const model = useNodeCardModel(uuid);
@@ -43,7 +58,7 @@ export default memo(function CrystalNodeCard({ uuid, compact }: { uuid: string; 
   const [used, total] = traffic.detail.split(" / ");
   const [upTotal, upUnit] = (known ? formatBytes(node.trafficUp) : MISSING).split(" ");
   const [downTotal, downUnit] = (known ? formatBytes(node.trafficDown) : MISSING).split(" ");
-  const renewal = renewalPrice?.replace("/", " / ") || MISSING;
+  const [renewal, cycle] = (renewalPrice || MISSING).split(/\/([^/]*)$/);
 
   return (
     <article className="crystal-card" data-node={uuid}>
@@ -75,20 +90,20 @@ export default memo(function CrystalNodeCard({ uuid, compact }: { uuid: string; 
 
       <section className="crystal-stats crystal-panel" aria-label="实时速率、累计流量、账单与连接">
         <div className="crystal-live">
-          <span data-direction="up" title="实时上行"><ArrowUp aria-hidden="true" /><strong>{online ? upRate.value : MISSING}</strong>{online && <small>{upRate.unit}</small>}</span>
-          <span data-direction="down" title="实时下行"><ArrowDown aria-hidden="true" /><strong>{online ? downRate.value : MISSING}</strong>{online && <small>{downRate.unit}</small>}</span>
+          <CrystalStat label="上行" value={online ? upRate.value : MISSING} unit={online ? upRate.unit : undefined} title="实时上行" tone="green" />
+          <CrystalStat label="下行" value={online ? downRate.value : MISSING} unit={online ? downRate.unit : undefined} title="实时下行" tone="blue" />
         </div>
         <div className="crystal-totals">
-          <span title="累计上行"><ArrowUp aria-hidden="true" /><strong>{upTotal}</strong>{upUnit && <small>{upUnit}</small>}</span>
-          <span title="累计下行"><ArrowDown aria-hidden="true" /><strong>{downTotal}</strong>{downUnit && <small>{downUnit}</small>}</span>
+          <CrystalStat label="已发" value={upTotal} unit={upUnit} title="累计上行" />
+          <CrystalStat label="已收" value={downTotal} unit={downUnit} title="累计下行" />
         </div>
-        <div className="crystal-billing">
-          <span title={node.expired_at || "到期时间未设置"}>剩余 <strong>{expire.value === "—" ? MISSING : expire.value}</strong>{expire.unit && <small>{expire.unit}</small>}</span>
-          <span title={renewalPrice || "续费未填写"}>续费 <strong>{renewal}</strong></span>
+        <div className="crystal-billing" data-long-price={(renewalPrice?.length ?? 0) > 8 || undefined}>
+          <CrystalStat label="剩余" value={expire.value === "—" ? MISSING : expire.value} unit={expire.unit} title={node.expired_at || "到期时间未设置"} />
+          <CrystalStat label="续费" value={renewal} unit={cycle && `/${cycle}`} title={renewalPrice || "续费未填写"} tone="green" />
         </div>
         <div className="crystal-connections">
-          <span>TCP <strong>{known ? node.connectionsTcp : MISSING}</strong></span>
-          <span>UDP <strong>{known ? node.connectionsUdp : MISSING}</strong></span>
+          <CrystalStat label="TCP" value={known ? node.connectionsTcp : MISSING} />
+          <CrystalStat label="UDP" value={known ? node.connectionsUdp : MISSING} />
         </div>
       </section>
 

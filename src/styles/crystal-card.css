@@ -208,12 +208,13 @@
   display: grid;
   align-content: center;
   min-width: 0;
-  padding-inline: max(3px, 2.52cqi);
+  padding-inline: max(3px, 1.45cqi);
 }
 .crystal-resources > a + a,
 .crystal-stats > div + div { border-inline-start: 1px solid var(--crystal-line); }
 
-.crystal-resource-value {
+.crystal-resource-value,
+.crystal-stats > div > span {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -258,36 +259,34 @@
   font-size: clamp(8px, 1.45cqi, 16px);
 }
 
-.crystal-stats { grid-template-columns: 1.05fr .95fr 1.12fr .89fr; padding-block: max(6px, 1.25cqi); }
+.crystal-stats { padding-block: max(6px, 1.25cqi); }
 .crystal-stats > div { gap: max(2px, .4cqi); }
 .crystal-stats > div > span {
-  display: flex;
-  align-items: baseline;
   min-width: 0;
-  gap: .25em;
+  height: max(13px, 3.6cqi);
+  color: var(--text-secondary);
+}
+.crystal-stats strong {
+  min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  font-size: var(--crystal-label);
+  text-overflow: ellipsis;
+  text-align: right;
+  color: var(--crystal-ink);
 }
-.crystal-stats .crystal-live,
-.crystal-stats .crystal-totals,
-.crystal-stats .crystal-billing { justify-content: center; }
-.crystal-stats svg {
-  align-self: center;
-  width: 1em;
-  height: 1em;
-  margin-inline-end: .47em;
-  flex: none;
-  stroke-width: 2.6;
+.crystal-stats strong[data-tone="green"] { color: var(--crystal-green); }
+.crystal-stats strong[data-tone="blue"] { color: var(--crystal-blue); }
+.crystal-stats strong[data-tone="muted"],
+.crystal-stats small { color: var(--text-secondary); }
+.crystal-stats small {
+  font-size: .76em;
+  font-weight: 500;
+  letter-spacing: normal;
+  line-height: 1;
 }
-.crystal-stats small { font-size: .9em; }
-.crystal-stats .crystal-connections > span { justify-content: space-between; }
-.crystal-live [data-direction="down"] { color: var(--crystal-blue); }
-.crystal-live [data-direction="up"],
-.crystal-billing > span:last-child strong,
-.crystal-connections > span:first-child strong { color: var(--crystal-green); }
-.crystal-live small { color: var(--crystal-ink); }
-.crystal-billing > span:last-child strong { font-size: .96em; letter-spacing: -.02em; }
+.crystal-billing[data-long-price] > span:last-child strong {
+  font-size: clamp(8px, 2.65cqi, 30px);
+  font-variant-numeric: proportional-nums;
+}
 
 .crystal-quota {
   padding: max(5px, 1.05cqi) max(6px, 2.5cqi) max(7px, 1.9cqi);
@@ -481,12 +480,16 @@ a.crystal-quality:hover { filter: brightness(.93); }
 .crystal-network .aurora-extra > a { color: var(--text-primary); }
 .crystal-network .aurora-quality-value { color: var(--text-primary) !important; }
 
-@container (max-width: 560px) {
-  .crystal-stats svg { margin-inline-end: .14em; }
+@container (max-width: 360px) {
+  .crystal-stats {
+    --crystal-number: clamp(9px, 3.18cqi, 11px);
+    --crystal-label: clamp(8px, 2.82cqi, 9px);
+  }
   .crystal-stats > div,
   .crystal-resources > a { padding-inline: max(3px, 1.05cqi); }
-  .crystal-stats > div > span { gap: .19em; }
-  .crystal-stats .crystal-billing { justify-content: start; }
+}
+
+@container (max-width: 560px) {
   .crystal-network-row > .crystal-quality { gap: max(3px, 1.5cqi); }
   .crystal-route-pair,
   .crystal-speed-pair { padding-inline: max(2px, .65cqi); }

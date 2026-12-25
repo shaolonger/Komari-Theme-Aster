@@ -212,8 +212,9 @@ function fixturePingTaskNames(fixture) {
 }
 
 function nodeList(size) {
-  if (activeFixture.aurora) return auroraNodes(size, activeFixture.crystal).map(node => (
-    node.uuid === 'node-0' && activeFixture.crystalLongName ? {...node, name: activeFixture.crystalLongName} : node));
+  if (activeFixture.aurora) return auroraNodes(size, activeFixture.crystal).map(node => ({
+    ...node, ...activeFixture.crystalNodeOverrides?.[node.uuid],
+  }));
   const docsNames = [
     ["洛杉矶 Edge", "北美", "US", "Vultr"],
     ["东京 Core", "亚太", "JP", "Linode"],
