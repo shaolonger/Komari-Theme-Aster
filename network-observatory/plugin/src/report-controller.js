@@ -93,6 +93,8 @@ function registerReportController(ctx, native) {
       try { homeRoutes.observe(result, projectionDepth === 0); }
       catch (e) { console.error("Aster homepage route projection:", String(e.message || e)); }
       if (data.kind === "speed") {
+        try { native.measurements?.observe(native.read(),result); }
+        catch (err) { console.error("Aster performance projection",String(err)); }
         if (projectionDepth) {
           pendingSpeedProjections.set(job.roundId, { node: job.nodeUuid, id: job.roundId });
           return result;
@@ -630,7 +632,7 @@ function registerReportController(ctx, native) {
       backfillPending: admin && uuids.some(uuid => routeHistoryQueue.has(uuid)),
       labelMode: s.homeRouteLabelMode || "preferred", showDetails: s.homeRouteShowDetails === true,
       published: uuids.filter(id => (s.homeRouteNodes || []).includes(id)), display: s.homeRouteDisplay !== false,
-      ipCapabilityExpanded: s.ipCapabilityExpanded !== false };
+      ipCapabilityExpanded: s.ipCapabilityExpanded !== false, performance: native.measurements?.home(s,admin) };
   }
   route("GET", "/home-routes", (_req, res, s) => {
     const ids = s.inventory.map(n => n.uuid);

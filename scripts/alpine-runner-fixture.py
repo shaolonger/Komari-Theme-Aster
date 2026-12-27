@@ -100,6 +100,17 @@ agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 assert agent.worker_capacity() == 1
 
+if OPENRC:
+    # Exercise the installed lite worker in its real 128 MiB cgroup.
+    with tempfile.TemporaryDirectory() as folder:
+        sample = agent.native.performance({"profile": "standard", "modules": ["cpu", "ram", "disk"],
+                                           "diskAccepted": True}, folder, None)
+        assert sample["profile"] == "light" and sample["threads"] == 1, sample
+        assert not list(Path(folder).iterdir())
+        if sample["memory"] and "cpu:memory" not in sample["skipped"]:
+            assert sample["values"]["single"] > 0 and "sustained" not in sample["values"], sample
+        print("Installed performance worker:", sample)
+
 
 def configure(probe="", reuse=False):
     with patch.object(agent.getpass, "getpass", return_value="" if reuse else TOKEN):

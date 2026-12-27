@@ -1,9 +1,9 @@
-export type InstanceView = "load" | "ping" | "traffic" | "network";
+export type InstanceView = "load" | "ping" | "traffic" | "network" | "performance";
 
-/** Metric/asset anchors still open the performance view; only these three
+/** Metric/asset anchors still open the performance view; only these
  * explicit workspaces change the tab. The URL also restores Back/Forward. */
 export function resolveInstanceView(focus: string | null): InstanceView {
-  return focus === "ping" || focus === "traffic" || focus === "network"
+  return focus === "ping" || focus === "traffic" || focus === "network" || focus === "performance"
     ? focus
     : "load";
 }
@@ -33,4 +33,5 @@ export const instanceViews = [
     title: "网络检测",
     description: "管理探测器、检测计划，查看路由、测速与质量报告。",
   },
+  { id:"performance",label:"性能",title:"性能观测",description:"分项实测、同组排名与高峰趋势。" },
 ] as const;

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
+  Trophy,
   BarChart3,
   Bell,
   CalendarClock,
@@ -123,6 +124,9 @@ export default function CupertinoShell() {
       icon: Bell,
       to: "/?status=attention",
       active: params.get("status") === "attention",
+    },
+    {
+      label:"性能排行", icon:Trophy, to:"/performance", active:location.pathname === "/performance",
     },
     {
       label: "数据统计",

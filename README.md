@@ -2,6 +2,8 @@
 
 面向 Komari 的服务器监控与资产管理主题，由 shaolonger 独立维护。提供节点总览、VPS 工作台、多目标 Ping 分析、节点比较与可离线保存的全面报告。
 
+[VPS 性能观测](docs/performance.md)提供晶透首页四维摘要、节点分项实测与趋势、独立性能排行榜和按节点配置的低配模式。首次使用请先在主题管理中启用。
+
 ## 安装与迁移
 
 - 主题仓库：<https://github.com/shaolonger/Komari-Theme-Aster>

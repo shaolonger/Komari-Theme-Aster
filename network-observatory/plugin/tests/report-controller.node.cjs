@@ -1487,3 +1487,112 @@ test("Stance reports keep full admin details, redact public projections and bind
     assert.doesNotMatch(JSON.stringify(guest), /organization|prefixHistory|coordinates|maskedIp|United States|Example|city/);
   } finally { f.close(); }
 });
+
+test("performance is opt-in, worker-scoped, idempotent and private by default",async()=>{
+  const f=await fixture(undefined,[A,B],undefined,[A]);
+  const perf=v2+"/performance", worker=v2+"/workers/node/"+A;
+  const send=(suffix,body)=>f.invoke("POST",worker+suffix,body,false,true);
+  const poll=()=>f.invoke("GET",worker+"/poll",{},false,true);
+  try{
+    const initial=(await f.invoke("GET",perf+"/settings")).body;
+    assert.equal(initial.config.enabled,false);
+    assert.equal((await f.invoke("GET",perf+"/settings",{},false)).status,403);
+    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).status,400);
+    assert.equal((await f.invoke("PUT",perf+"/reference",{rows:[{model:"abc",score:12},{model:"abc",score:14}],source:"Test",date:"2026-01-01"})).status,400);
+    const config={...initial.config,enabled:true,display:true,expanded:true,nodes:[A,B],light:[A],scheduled:true,modules:["cpu","ram","net","disk"]};
+    const save=revision=>f.invoke("PUT",perf+"/settings",{revision,config});
+    assert.equal((await save(0)).status,400);
+    config.diskAccepted=config.linkAccepted=true;
+    assert.equal((await save(0)).status,200);
+    assert.equal((await save(0)).status,400);
+    assert.equal((await f.invoke("GET",v3+"/public/routes",{},false)).body.performance,undefined);
+    assert.deepEqual((await f.invoke("GET",v3+"/home-routes")).body.performance,{nodes:[A,B],expanded:true});
+    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).body.queued,1);
+    assert.equal((await poll()).body.task,null);
+    const beat=()=>send("/heartbeat",{features:["performance-v1"],tools:[],version:"1.20.0"});
+    await beat();
+    const task=(await poll()).body.task;
+    assert.equal(task.operation,"performance");
+    assert.equal(task.options.profile,"light");
+    assert.equal((await poll()).body.task,null);
+    assert.ok((await beat()).body.activeJobIds.includes(task.id));
+    assert.equal((await send("/performance-link",{id:task.id,mode:"down"})).body.payload.length,65536);
+    const data={kind:"performance",state:"partial",profile:"light",memory:256,threads:1,arch:"aarch64",cores:1,
+      values:{single:125,multi:125,copy:1.25,steal:0,down:4.6},skipped:["disk:space"]};
+    const body={id:task.id,data};
+    assert.equal((await f.invoke("POST",worker+"/result",body,false,false)).status,401);
+    assert.equal((await f.invoke("POST",v2+"/workers/node/"+B+"/result",body,false,true)).status,409);
+    assert.equal((await send("/result",{id:task.id,data:{...data,values:{single:-1}}})).status,400);
+    assert.equal((await send("/result",body)).status,200);
+    assert.equal((await send("/result",body)).body.replay,true);
+    const overview=(await f.invoke("GET",perf+"?days=7")).body;
+    assert.equal(overview.nodes[A].metrics.steal.mid,0);
+    assert.equal(overview.nodes[A].metrics.single.count,1);
+    assert.equal((await f.invoke("GET",perf+"/"+A+"/history")).body.series.copy.points[0].v,1.25);
+    assert.deepEqual((await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes,{});
+    config.publish=true;
+    assert.equal((await save(1)).status,200);
+    assert.deepEqual(Object.keys((await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes),[A]);
+    assert.equal((await f.invoke("GET",v2+"/public/performance/"+B+"/history",{},false)).status,404);
+    assert.equal((await f.invoke("GET",v2+"/public/performance/"+A+"/history",{},false)).body.last,undefined);
+    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).body.queued,0);
+    config.network="speed";config.modules=["net"];
+    await save(2);
+    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).status,400);
+    const current=f.c.read();
+    const sample={id:crypto.randomUUID(),completedAt:new Date().toISOString(),nodeUuid:A,operation:"public-speed",
+      options:{family:"4",city:"北京",carrier:"电信",endpoint:{id:"endpoint"}},
+      data:{state:"ok",runs:[{streams:1,vpsDirection:"download",state:"ok",bitsPerSecond:52100000}]}};
+    f.c.measurements.observe(current,sample);
+    f.c.measurements.observe(current,{...sample,options:{...sample.options,city:"上海"}});
+    const metrics=(await f.invoke("GET",perf+"?days=30")).body.nodes[A].metrics;
+    assert.equal(metrics.down.mid,52.1);
+    assert.equal(metrics.down.count,1);
+    assert.equal(metrics.single,undefined);
+    const again=await fixture(f.root,[A,B],undefined,[A]);
+    assert.equal((await again.invoke("GET",perf)).body.nodes[A].metrics.down.mid,52.1);
+  }finally{f.close();}
+});
+
+test("performance splits windows in the configured timezone and excludes obsolete cohorts",()=>{
+  const {summarize,defaults}=require("../src/performance.js");
+  const now=Date.parse("2026-01-02T14:00:00Z");
+  const row=(hours,value,profile="light")=>({at:now-hours*3600000,profile,cores:2,threads:1,arch:"x86_64",values:{multi:value}});
+  const rows=[row(0,40),row(1,60),row(2,300,"standard"),row(12,100),row(204,200)];
+  const sample=days=>summarize(rows,defaults,now,days).summary.multi;
+  assert.deepEqual([sample(7).day,sample(7).peak,sample(7).mid,sample(7).count],[100,50,60,3]);
+  assert.equal(sample(30).day,150);
+});
+
+test("performance daily slots run once and CPU references require an exact model", async () => {
+  const f=await fixture(undefined,[A,B],undefined,[A]);
+  const worker=v2+"/workers/node/"+A, perf=v2+"/performance";
+  try {
+    const s=f.c.read();
+    s.inventory.find(n=>n.uuid===A).cpuModel="Example  2";
+    s.inventory.find(n=>n.uuid===B).cpuModel="Example 2 X";
+    const config={...(await f.invoke("GET",perf+"/settings")).body.config,enabled:true,
+      publish:true,scheduled:true,nodes:[A,B],times:["10:00","21:00"]};
+    assert.equal((await f.invoke("PUT",perf+"/settings",{revision:0,config})).status,200);
+    const input={date:"2026-01-01",source:"Example",rows:[
+      {model:"Example 1",score:100},{model:"Example 2",score:200},{model:"Example 3",score:200}]};
+    assert.equal((await f.invoke("PUT",perf+"/reference",input,false)).status,403);
+    assert.equal((await f.invoke("PUT",perf+"/reference",input)).status,200);
+    const scores=(await f.invoke("GET",perf)).body.nodes;
+    assert.equal(scores[A].reference.rank,1);
+    assert.equal(scores[B].reference,undefined);
+    assert.equal((await f.invoke("GET",perf+"/"+A+"/history")).body.neighbors.length,3);
+    assert.equal((await f.invoke("GET",v2+"/public/performance/"+A+"/history",{},false)).body.neighbors,undefined);
+    await f.invoke("POST",worker+"/heartbeat",{features:["performance-v1"],version:"1.20.0"},false,true);
+    const poll=async()=>(await f.invoke("GET",worker+"/poll",{},false,true)).body.task;
+    const task=f.c.read().perf.tasks[A];
+    assert.ok(task.due>Date.now());
+    task.due=Date.now()-700000;
+    assert.equal(await poll(),null);
+    assert.ok(task.due>Date.now());
+    task.due=Date.now()-100;
+    assert.equal((await poll()).operation,"performance");
+    assert.ok(task.due>Date.now());
+    assert.equal(await poll(),null);
+  } finally { f.close(); }
+});

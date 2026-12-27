@@ -1294,3 +1294,220 @@ def measure(job):
     if job["operation"] == "iperf-speed":
         options = {**options, "vpsRole": "client"}
     return benchmark(job["target"], options, job.get("credentials"))
+
+
+# Keep local tests in the existing runner bundle: older updaters install a
+# fixed allowlist of Python files. Only fixed operations, never shell input.
+_MIB = 1024 * 1024
+
+
+def _proc_fields(path):
+    try:
+        return {row.split()[0].rstrip(":"): int(row.split()[1])
+                for row in Path(path).read_text().splitlines()
+                if len(row.split()) >= 2 and row.split()[1].isdigit()}
+    except OSError:
+        return {}
+
+
+def performance_capacity():
+    mem = _proc_fields("/proc/meminfo")
+    total, available = mem.get("MemTotal", 0) // 1024, mem.get("MemAvailable", 0) // 1024
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    # Reuse the read-only controller discovery used by the full test preflight.
+    # The host-wide MemAvailable figure often hides a container's parent limit.
+    from tcpquality_full import controller_paths, finite_limit
+    for root in controller_paths("memory"):
+        for cap, used in (("memory.max", "memory.current"), ("memory.limit_in_bytes", "memory.usage_in_bytes")):
+            limit = finite_limit(root / cap)
+            if limit is not None:
+                total = min(total, limit // _MIB)
+                usage = finite_limit(root / used)
+                available = min(available, max(0, limit - usage) // _MIB if usage is not None else 0)
+    for root in controller_paths("cpu"):
+        try:
+            if (root / "cpu.max").is_file():
+                quota, period = (root / "cpu.max").read_text().split()
+            else:
+                quota = (root / "cpu.cfs_quota_us").read_text()
+                period = (root / "cpu.cfs_period_us").read_text()
+            if int(quota) > 0:
+                cpus = min(cpus, max(1, int(quota) // int(period)))
+        except (ValueError, OSError, ZeroDivisionError):
+            pass
+    return total, min(total, available), cpus
+
+
+def _pressure(values, name):
+    try:
+        line = Path("/proc/pressure/" + name).read_text().splitlines()[0]
+        values[name + "Pressure"] = float(re.search(r"avg10=([0-9.]+)", line).group(1))
+    except (OSError, ValueError, IndexError, AttributeError):
+        pass
+
+
+def _cpu_ticks():
+    try:
+        return [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
+    except (OSError, ValueError, IndexError):
+        return []
+
+
+def _cpu_rates(values, threads, light):
+    import zlib
+    # Fixed 64 KiB repeating input. Count completed bytes, including
+    # worker start skew in a shared wall-clock window. zlib releases the GIL.
+    block = bytes(range(256)) * 256
+    def rate(n):
+        def work():
+            count = 0
+            while not cancelled() and time.monotonic() < deadline:
+                zlib.compress(block, 6)
+                count += 1
+            return count
+        start = time.monotonic()
+        deadline = start + (0.25 if light else 0.75)
+        if n == 1:
+            count = work()
+        else:
+            with ThreadPoolExecutor(max_workers=n) as pool:
+                count = sum(pool.map(lambda _: work(), range(n)))
+        return count * len(block) / 1e6 / (time.monotonic() - start)
+    before = _cpu_ticks()
+    values["single"] = rate(1)
+    if threads > 1:
+        values["multi"] = rate(threads)
+    else:
+        values["multi"] = values["single"]
+    if not light and not cancelled():
+        values["sustained"] = statistics.median(rate(threads) for _ in range(3))
+    after = _cpu_ticks()
+    if len(before) == len(after) == 8 and sum(after) > sum(before) and after[7] >= before[7]:
+        values["steal"] = 100 * (after[7] - before[7]) / (sum(after) - sum(before))
+
+
+def _memory_rates(values, light):
+    import ctypes
+    size = (2 if light else 16) * _MIB
+    src, dst = ctypes.create_string_buffer(size), ctypes.create_string_buffer(size)
+    libc = ctypes.CDLL(None)
+    scan = libc.memchr
+    scan.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
+    scan.restype = ctypes.c_void_p
+    ctypes.memset(src, 42, size)
+    for key, action in (("copy", lambda: ctypes.memmove(dst, src, size)),
+                        ("readMem", lambda: scan(src, 0, size)),
+                        ("writeMem", lambda: ctypes.memset(dst, 1, size))):
+        if cancelled():
+            return
+        action()
+        start, loops = time.monotonic(), 0
+        while time.monotonic() - start < (0.08 if light else 0.22) and not cancelled():
+            action()
+            loops += 1
+        if loops:
+            values[key] = loops * size / 1e9 / (time.monotonic() - start)
+
+
+    # A dependent chain, one index per cache line. This measures end-to-end
+    # indexed access in Python, not a raw DRAM latency. Reuse the same buffer.
+    if not cancelled():
+        with memoryview(src).cast("B").cast("I") as chain:
+            count = len(chain) // 16
+            index = 0
+            for _ in range(count):
+                following = (index * 1664525 + 1013904223) % count
+                chain[index * 16] = following * 16
+                index = following
+            start = time.perf_counter_ns()
+            for _ in range(count):
+                index = chain[index]
+            values["access"] = (time.perf_counter_ns() - start) / count
+
+
+def _disk_rates(values, directory, light):
+    import mmap
+    import random
+    if not hasattr(os, "O_DIRECT") or not hasattr(os, "preadv"):
+        raise OSError("direct")
+    size = (8 if light else 32) * _MIB
+    if shutil.disk_usage(directory).free < 192 * _MIB + size:
+        raise BufferError("space")
+    # Unlinked private temporary file, direct QD1, no raw devices or cache drop.
+    # Sequential and random writes together never exceed twice the file size.
+    import fcntl
+    with tempfile.TemporaryFile(dir=directory) as f, mmap.mmap(-1, _MIB) as page:
+        fd = f.fileno()
+        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_DIRECT)
+        page[:] = os.urandom(_MIB)
+        for key, write, stride in (("seqWrite", True, _MIB), ("seqRead", False, _MIB),
+                                   ("randRead", False, 4096), ("randWrite", True, 4096)):
+            if cancelled():
+                return
+            count = size // stride
+            offsets = list(range(0, size, stride))
+            if stride == 4096:
+                random.Random(117).shuffle(offsets)
+            elapsed = []
+            with memoryview(page)[:stride] as buf:
+                start = time.monotonic()
+                for pos in offsets:
+                    t = time.monotonic()
+                    if cancelled() or t - start > 3:
+                        break
+                    n = (os.pwritev if write else os.preadv)(fd, [buf], pos)
+                    if n != stride:
+                        raise OSError("short io")
+                    elapsed.append((time.monotonic() - t) * 1000)
+                if write:
+                    os.fdatasync(fd)
+                duration = time.monotonic() - start
+            if key == "seqWrite" and len(elapsed) != count:
+                raise TimeoutError("write")
+            if len(elapsed) >= min(100, count):
+                values[key] = len(elapsed) / duration * (stride / 1e6 if stride != 4096 else 1)
+                if stride == 4096:
+                    values[key + "Avg"] = statistics.mean(elapsed)
+                    values[key + "P99"] = sorted(elapsed)[math.ceil(.99 * len(elapsed)) - 1]
+
+
+def performance(options, directory, link):
+    total, available, cpus = performance_capacity()
+    light = options.get("profile") != "standard" or total < 768 or available < 256 or cpus < 2
+    threads = 1 if light else min(4, cpus)
+    values, skipped = {}, []
+    modules = options.get("modules", [])
+    for name in ("cpu", "ram", "disk", "net"):
+        if name not in modules or cancelled():
+            continue
+        try:
+            if values or skipped:
+                available = min(available, performance_capacity()[1])
+            if available < 48:
+                skipped.append(name + ":memory")
+                continue
+            if name == "cpu":
+                _pressure(values, "cpu")
+                _cpu_rates(values, threads, light)
+            elif name == "ram":
+                _pressure(values, "memory")
+                swap = _proc_fields("/proc/vmstat")
+                _memory_rates(values, light)
+                end = _proc_fields("/proc/vmstat")
+                if all(k in swap and k in end for k in ("pswpin", "pswpout")):
+                    values["swapPages"] = sum(end[k] - swap[k] for k in ("pswpin", "pswpout"))
+            elif name == "disk" and options.get("diskAccepted") is True:
+                _disk_rates(values, directory, light)
+                _pressure(values, "io")
+            elif name == "net" and options.get("linkAccepted") is True:
+                link(values)
+            else:
+                skipped.append(name + ":disabled")
+        except BufferError:
+            skipped.append(name + ":space")
+        except (OSError, ValueError, RuntimeError, MemoryError, AttributeError, TimeoutError):
+            skipped.append(name + ":unavailable")
+    return {"kind": "performance", "state": "partial" if skipped and values else "ok" if values else "failed",
+            "profile": "light" if light else "standard", "threads": threads, "cores": cpus, "memory": total,
+            "arch": os.uname().machine, "skipped": skipped,
+            "values": {k: round(v, 5) for k, v in values.items() if math.isfinite(v) and v >= 0}}

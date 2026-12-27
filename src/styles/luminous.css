@@ -1875,12 +1875,12 @@
   background: #f8fbffdb;
 }
 [data-theme-style="luminous"]
-  .luminous-instance:is([data-chart="ping"], [data-chart="network"])
+  .luminous-instance:is([data-chart="ping"], [data-chart="network"], [data-chart="performance"])
   .luminous-instance-metrics {
   display: none;
 }
 [data-theme-style="luminous"]
-  .luminous-instance:is([data-chart="ping"], [data-chart="network"])
+  .luminous-instance:is([data-chart="ping"], [data-chart="network"], [data-chart="performance"])
   .instance-chart-workspace {
   grid-column: 1/-1;
   grid-row: 2;
@@ -1889,7 +1889,7 @@
   border: 0;
 }
 [data-theme-style="luminous"]
-  .luminous-instance:is([data-chart="ping"], [data-chart="network"])
+  .luminous-instance:is([data-chart="ping"], [data-chart="network"], [data-chart="performance"])
   .instance-decision-grid {
   grid-column: 1/-1;
   grid-row: 4;
@@ -2703,7 +2703,7 @@
   }
   [data-theme-style="luminous"] .instance-decision-grid,
   [data-theme-style="luminous"]
-    .luminous-instance:is([data-chart="ping"], [data-chart="network"])
+    .luminous-instance:is([data-chart="ping"], [data-chart="network"], [data-chart="performance"])
     .instance-decision-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: 10px;

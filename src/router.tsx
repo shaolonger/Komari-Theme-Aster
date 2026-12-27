@@ -7,6 +7,7 @@ import { RouteErrorFallback } from "@/components/shell/ErrorBoundary";
 const Home = lazy(() =>
   import("@/pages/Home").then((m) => ({ default: m.Home })),
 );
+const Ranking = lazy(() => import("@/components/performance/Ranking"));
 const Instance = lazy(() =>
   import("@/pages/Instance").then((m) => ({ default: m.Instance })),
 );
@@ -47,6 +48,7 @@ export const router = createBrowserRouter([
         index: true,
         element: loading(<Home />),
       },
+      {path:"performance",element:loading(<Ranking />)},
       {
         path: "compare",
         element: loading(<Compare />),

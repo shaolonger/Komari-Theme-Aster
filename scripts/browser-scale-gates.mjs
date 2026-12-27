@@ -528,6 +528,14 @@ const server = createServer(async (request, response) => {
     count("me", fixture.run);
     return sendJson(response, { logged_in: Boolean(fixture.ui) && !fixture.auroraGuest, username: "test", uuid: "test" });
   }
+  if(fixture.perf && url.pathname.startsWith("/api/aster-network-observatory/v2/")){
+    const now=Date.now();
+    const stats={cohort:"aarch64/light/1c-1t",at:now,day:150,peak:100,mid:125,count:2,dayCount:1,peakCount:1};
+    const metrics={single:stats,multi:stats,copy:{...stats,mid:38.9},randRead:{...stats,mid:23142},down:{...stats,mid:18.34}};
+    if(url.pathname.endsWith("/history"))return sendJson(response,{series:Object.fromEntries(Object.keys(metrics).map(m=>[m,{cohort:stats.cohort,points:[{v:100,at:now,day:"2026-01-02",peak:true},{v:150,at:now-36000000,day:"2026-01-01",peak:false}]}]))});
+    if(url.pathname.endsWith("/settings"))return sendJson(response,{revision:1,config:{nodes:["node-0"],light:[],modules:["cpu","ram"],enabled:true,scheduled:true,display:true,times:["10:00","21:00"],timezone:"Asia/Shanghai",peakStart:19,peakEnd:24},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"sample",ready:true}]});
+    return sendJson(response,{nodes:{"node-0":{profile:"light",threads:1,metrics},"node-1":{metrics}},peakStart:19,peakEnd:24,timezone:"Asia/Shanghai",network:"panel"});
+  }
   if (fixture.ui && url.pathname === "/api/admin/client/list") return sendJson(response, nodeList(fixture.nodes).map(node => fixture.docs ? node : ({ ...node, capability_ping: false })));
   if (fixture.ui && url.pathname === "/api/admin/ping") return sendJson(response, fixturePingTaskNames(fixture).map((name, index) => ({ id: index + 1, name, type: "icmp", interval: 60, clients: nodeList(fixture.nodes).map((node) => node.uuid) })));
   if ((url.pathname === '/api/aster-network-observatory/v3/public/speeds' || (url.pathname === '/api/aster-network-observatory/v3/home-speeds' && request.method === 'GET'))) {
@@ -547,7 +555,7 @@ const server = createServer(async (request, response) => {
     count('home-routes');
     if (fixture.aurora) {
       const data = auroraRoutes(fixture.crystal);
-      return sendJson(response, {...data, diagnostics: fixture.homeDiagnostics, ipCapabilityExpanded: fixture.ipCapabilityExpanded, quickCheck: !fixture.crystal || Boolean(fixture.crystalControls), nodes:fixture.auroraNoMeasurements?{}:Object.fromEntries(nodeList(fixture.nodes).map(n=>[n.uuid,data.nodes['node-0']])), configuredFamilies:Object.fromEntries(nodeList(fixture.nodes).map(n=>[n.uuid,fixture.auroraRouteFamilies??fixture.auroraFamilies??['4','6']])), quickFamilies:Object.fromEntries(nodeList(fixture.nodes).map(n=>[n.uuid,['4','6']])), ...(fixture.auroraEmpty ? {available:false,nodes:{},configuredFamilies:{"node-0":[]},quickCheck:false,quickFamilies:{}} : {}), display: !fixture.auroraHidden});
+      return sendJson(response, {...data, performance:fixture.perf, diagnostics: fixture.homeDiagnostics, ipCapabilityExpanded: fixture.ipCapabilityExpanded, quickCheck: !fixture.crystal || Boolean(fixture.crystalControls), nodes:fixture.auroraNoMeasurements?{}:Object.fromEntries(nodeList(fixture.nodes).map(n=>[n.uuid,data.nodes['node-0']])), configuredFamilies:Object.fromEntries(nodeList(fixture.nodes).map(n=>[n.uuid,fixture.auroraRouteFamilies??fixture.auroraFamilies??['4','6']])), quickFamilies:Object.fromEntries(nodeList(fixture.nodes).map(n=>[n.uuid,['4','6']])), ...(fixture.auroraEmpty ? {available:false,nodes:{},configuredFamilies:{"node-0":[]},quickCheck:false,quickFamilies:{}} : {}), display: !fixture.auroraHidden});
     }
     if (fixture.reports) return sendJson(response, { available: true, nodes: Object.fromEntries(nodeList(fixture.nodes).filter(n => fixture.ui || homeRouteNodes.includes(n.uuid)).map(n => [n.uuid,Object.fromEntries(['4','6'].map(f=>[f,cardProjection(projectedRouteFamilies[f],cardStamp(n.uuid,'routes',f))]))])), quickCheck:Boolean(fixture.ui),quickFamilies:fixture.ui?cardFamilies(fixture):{}, published: homeRouteNodes, display: homeRouteDisplay, labelMode: homeRouteLabelMode, showDetails: homeRouteShowDetails, access: fixture.ui ? "admin" : "public" });
     response.writeHead(404, { 'Content-Type':'application/json' });

@@ -5,6 +5,26 @@ async function runRoundScenario() {
   const store = require("./src/round-store.js").roundStore(__storageDir__, isMissingFile, () => now);
   const model = require("./src/report-model.js");
   const node = "c388e74d-a922-4ae1-bd10-1fb30e2e53de";
+  const perf = require("./src/performance.js");
+  const routes = new Map(), worker = {role:"node",key:"node:"+node,id:node};
+  const state = {inventory:[{uuid:node}],workers:{[worker.key]:{features:["performance-v1"]}}};
+  const measurements = perf.createPerformance({storageDir:__storageDir__,isMissingFile,
+    readBody:req=>req.body,respond:(res,status,body)=>Object.assign(res,{status,body})},
+    {route:(method,path,admin,fn)=>routes.set(method+" "+path,fn),auth:()=>worker,save:()=>{}});
+  function request(key,body) {
+    const res={};
+    routes.get(key)({url:key.split(" ")[1],body},res,state);
+    if(res.status!==200)throw new Error("Performance route failed "+key);
+    return res.body;
+  }
+  request("PUT /performance/settings",{revision:0,config:{...perf.defaults,enabled:true,nodes:[node],modules:["net"],linkAccepted:true}});
+  request("POST /performance/run",{nodes:[node]});
+  const task=measurements.claim(state,worker);
+  const download=request("POST /workers/node/:id/performance-link",{id:task.id,mode:"down"});
+  if(download.payload.length!==65536)throw new Error("Performance HTTP sample size mismatch");
+  measurements.complete(state,worker,{id:task.id,data:{state:"ok",kind:"performance",profile:"light",cores:1,threads:1,arch:"aarch64",memory:256,values:{down:30}}},{});
+  if(request("GET /performance").nodes[node].metrics.down.mid!==30)throw new Error("Performance summary mismatch");
+  console.log("Official Komari runtime: performance dispatch, HTTP payload and summary passed");
   const homeRoutes = require("./src/home-routes.js").homeRouteStore(__storageDir__, isMissingFile, () => now);
   homeRoutes.observe({nodeUuid:node,operation:"route",direction:"VPS→大陆",options:{family:"4",protocol:"tcp"},source:{carrier:"移动",city:"上海"},target:"8.8.8.8",completedAt:new Date(now).toISOString(),data:{kind:"route",state:"ok",complete:true,hops:[{asn:"AS58807"}]}});
   const projected = homeRoutes.summary([node]);

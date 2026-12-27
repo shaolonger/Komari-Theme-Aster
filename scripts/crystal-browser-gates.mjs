@@ -634,5 +634,39 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   await click(toggle);
   await waitFor(`${ip}:not([hidden])`);
   failGate(await cdp.value(exists(`${otherIp}[hidden]`)), 'Opening one Crystal panel changed another card’s default');
+  setFixture({perf:{nodes:["node-0","node-1"],expanded:false},nodes:2});
+  await metric(1440,900);
+  await cdp.call("Page.navigate",{url:origin});
+  const perfToggle=card+" .crystal-ip-toggle:last-child";
+  await waitUntil(cdp,`document.querySelector('${perfToggle}')?.textContent==='性能'`,8000);
+  failGate(await cdp.value("!performance.getEntriesByType('resource').some(x=>x.name.includes('/performance?'))"),"Collapsed cards fetched measurements");
+  await click(perfToggle);
+  await waitFor(card+" .perf-tiles");
+  await click('.crystal-card[data-node="node-1"] .crystal-ip-toggle:last-child');
+  await waitUntil(cdp,"document.querySelectorAll('.perf-tiles a').length===8",5000);
+  failGate(await cdp.value("performance.getEntriesByType('resource').filter(x=>x.name.includes('/performance?')).length===1"),"Expected one shared ranking request");
+  for(const [name,label] of [["dark","暗色"],["light","亮色"]]){
+    await chooseTheme(name,label);
+    for(const w of [390,1440]){
+      await metric(w);
+      await waitFor(card+" .perf-tiles");
+      if (process.env.BROWSER_PERF_PREVIEW && w===390){
+        const shot=await cdp.call("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,clip:await cdp.value(`(()=>{const r=document.querySelector('.perf-card').getBoundingClientRect();return {x:0,y:r.top+scrollY-42,width:innerWidth,height:r.height+55,scale:1}})()`)});
+        writeFileSync(process.env.BROWSER_PERF_PREVIEW+"-"+name+".png",Buffer.from(shot.data,"base64"));
+      }
+      failGate(await cdp.value(`[...document.querySelectorAll('.perf-card,.perf-tiles a')].every(el=>el.scrollWidth<=el.clientWidth+1)`),"Performance tile overflow "+name+" "+w);
+    }
+  }
+  await click(card+" .perf-tiles a");
+  await waitFor(".pf-plot");
+  if(process.env.BROWSER_PERF_PREVIEW){
+    const shot=await cdp.call("Page.captureScreenshot",{format:"png"});
+    writeFileSync(process.env.BROWSER_PERF_PREVIEW+"-detail.png",Buffer.from(shot.data,"base64"));
+  }
+  await click(".pf .pf-tools a");
+  await waitFor(".pf-board .pf-score");
+  await cdp.call("Page.navigate",{url:origin+"/?view=theme-manage&section=performance"});
+  await waitFor(".pf-settings input[type=time]");
+  failGate(await cdp.value("document.querySelector('.pf-settings input[type=time]').offsetWidth>0"),"Performance section is hidden");
   return { crystal: "light and dark palettes, fixed card width, per-node Ping bindings, city-independent routes, round meters and unified IP capability", layouts };
 }

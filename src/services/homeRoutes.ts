@@ -33,6 +33,7 @@ export const homeRoutesSchema = z.object({
   labelMode: z.enum(["preferred", "full"]).default("preferred"),
   showDetails: z.boolean().default(false),
   backfillPending: z.boolean().default(false),
+  performance: z.object({nodes:z.array(z.string()),expanded:z.boolean()}).optional().catch(undefined),
   ipCapabilityExpanded: z.boolean().optional(),
   diagnostics: diagnosticNodesSchema.optional().catch(undefined),
   nodes: z.record(

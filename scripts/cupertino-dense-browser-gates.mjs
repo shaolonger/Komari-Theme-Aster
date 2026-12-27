@@ -44,7 +44,7 @@ export async function checkCupertinoDense({ cdp, origin, waitUntil, failGate, ca
   })()`, 10000);
 
   await click(".cupertino-mobile-menu");
-  failGate(await cdp.value("document.querySelectorAll('.cupertino-top-navigation nav a').length===7"), "Dense navigation links missing");
+  failGate(await cdp.value("document.querySelectorAll('.cupertino-top-navigation nav a').length===8 && !!document.querySelector('.cupertino-top-navigation a[href=\"/performance\"]')"), "Dense navigation links missing");
   await cdp.value("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
   await waitUntil(cdp, "document.querySelector('.cupertino-top-navigation')===null", 3000);
 

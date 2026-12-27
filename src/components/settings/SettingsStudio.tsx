@@ -1,13 +1,15 @@
-import { createContext, useContext, useId, useState, useRef, useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, createContext, useContext, useId, useState, useRef, useEffect, type ReactNode } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import './settings-studio.css';
 
+const PerformanceSettings = lazy(() => import("../performance/PerformanceSettings"));
 const sections = [
   { id: 'appearance', title: '外观与布局', description: '为你的监控空间建立清晰的视觉秩序', keywords: '主题 颜色 light dark system 设备 桌面 移动 timezone 图片 壁纸 透明度 报告 导出 PDF TcpQuality NodeQuality', panels: ['默认外观', '显示时区', '默认卡片视图', '背景与透明度', '报告与导出'] },
   { id: 'overview', title: '巡检与指标', description: '决定首页首先呈现哪些信号', keywords: '指标 评级 流量 带宽 在线 连接 TCP UDP 排序', panels: ['首页巡检', '小卡片显示项'] },
   { id: 'views', title: '节点与视图', description: '把节点组织成适合日常工作的视图', keywords: '节点 VPS 标签 分组 厂商 地区 用途 筛选', panels: ['VPS 标签与视图'] },
   { id: 'assets', title: '资产与成本', description: '设定成本统计的范围与计算方式', keywords: '汇率 费用 计费 价格 排除 资产 成本', panels: ['服务器花费'] },
   { id: 'network', title: '网络观测', description: '统一管理首页信号、检测方案、探测器和目标端点', keywords: 'Ping 网络 延迟 丢包 任务 绑定 探测 IP质量 解锁 Chromium Claude Meta AI', panels: ['主页延迟检测', '主页三网线路', '主页三网测速', '主页流量重置', '主页IP能力', '浏览器深度检测', '检测方案', '探测器与测量点', '目标端点'] },
+  { id: 'performance', title: '性能观测', description: '配置实测项目、资源限制、检测时刻和公开范围', keywords: 'CPU 内存 磁盘 网络 排行榜 性能', panels: ['性能观测'] },
 ];
 const networkPanels = [['ping','主页延迟检测'],['routes','主页三网线路'],['speeds','主页三网测速'],['traffic-reset','主页流量重置'],['ip-capability','主页IP能力'],['browser-check','浏览器深度检测'],['plans','检测方案'],['agents','探测器与测量点'],['targets','目标端点']] as const;
 
@@ -18,7 +20,7 @@ function matchesSection(section: (typeof sections)[number], query: string) {
 const StudioContext = createContext({ active: 'appearance', query: '', navigate: (_section: string) => {} });
 
 export function SettingsStudio({ children, dirty }: { children: ReactNode; dirty: boolean }) {
-  const [active, setActive] = useState(() => new URLSearchParams(window.location.search).get('section') === 'network' ? 'network' : 'appearance');
+  const [active, setActive] = useState(() => sections.find(item => item.id === new URLSearchParams(window.location.search).get('section'))?.id ?? 'appearance');
   const [query, setQuery] = useState('');
   const [navigation, setNavigation] = useState(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -37,6 +39,9 @@ export function SettingsStudio({ children, dirty }: { children: ReactNode; dirty
   const section = sections.find(item => item.id === active)!;
   const searchId = useId();
   const matches = sections.filter(item => matchesSection(item, query)).flatMap(item => item.panels);
+  const showPerformance = query ? matches.includes('性能观测') : active === 'performance';
+  const [visited, setVisited] = useState(showPerformance);
+  useEffect(() => { if (showPerformance) setVisited(true); }, [showPerformance]);
   const navigate = (sectionId: string) => {
     if (!sections.some(item => item.id === sectionId)) return;
     setActive(sectionId);
@@ -57,6 +62,7 @@ export function SettingsStudio({ children, dirty }: { children: ReactNode; dirty
         {active === 'network' && !query && <nav className="studio-network-nav" aria-label="网络观测配置"><span>跳转到</span>{networkPanels.map(([panel,title]) => <a key={panel} href={'#network-' + panel} onClick={event => { event.preventDefault(); document.getElementById('network-' + panel)?.closest('.aster-studio-panel')?.scrollIntoView({block:'start',behavior:'smooth'}); }}>{title}</a>)}</nav>}
         {query && matches.length === 0 && <p className="aster-studio-empty" role="status">没有找到匹配分区。试试“外观”“视图”或“延迟”。</p>}
         {children}
+        {(visited || showPerformance) && <StudioPanel title="性能观测"><Suspense fallback={<p>正在读取性能设置…</p>}><PerformanceSettings visible={showPerformance}/></Suspense></StudioPanel>}
       </div>
     </div>
   </StudioContext.Provider>;

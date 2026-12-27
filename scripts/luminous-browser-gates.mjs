@@ -608,7 +608,7 @@ export async function checkLuminous({
     );
     failGate(
       await cdp.value(
-        "document.querySelectorAll('.luminous-instance-navigation [role=tab]').length===4 && [...document.querySelectorAll('.luminous-instance-navigation [role=tab]')].every(b=>b.getBoundingClientRect().width>0)",
+        "document.querySelectorAll('.luminous-instance-navigation [role=tab]').length===5 && [...document.querySelectorAll('.luminous-instance-navigation [role=tab]')].every(b=>b.getBoundingClientRect().width>0)",
       ),
       "A workspace hid the view switcher",
     );

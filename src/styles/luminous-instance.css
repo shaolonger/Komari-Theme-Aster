@@ -12,7 +12,7 @@
 [data-theme-style="luminous"] .luminous-instance-page:not([data-chart="load"]) .luminous-instance-heading .luminous-environment { bottom:-21px; }
 [data-theme-style="luminous"] .luminous-instance-page .luminous-network-node-label { left:53.5%; top:1px; }
 [data-theme-style="luminous"] .luminous-instance-navigation { display:flex; align-items:center; gap:18px; padding:7px; position:sticky; top:8px; z-index:35; border-radius:16px; background:#f5faffed; box-shadow:0 4px 14px #4779b410; min-width:0; }
-[data-theme-style="luminous"] .luminous-instance-navigation>.instance-segmented { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); flex-shrink:0; padding:3px; gap:4px; min-width:340px; border-radius:13px; background:#e9f2ff; }
+[data-theme-style="luminous"] .luminous-instance-navigation>.instance-segmented { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); flex-shrink:0; padding:3px; gap:4px; min-width:340px; border-radius:13px; background:#e9f2ff; }
 [data-theme-style="luminous"] .luminous-instance-navigation [role="tab"] { padding:8px 17px; border-radius:10px; color:#57769d; font-size:12px; white-space:nowrap; }
 [data-theme-style="luminous"] .luminous-instance-navigation [aria-selected="true"] { color:white; background:linear-gradient(120deg,#0b9cff,#0968ff); box-shadow:0 3px 8px #007dff2b; }
 [data-theme-style="luminous"] .luminous-instance-navigation>span { color:#7e94b6; font-size:11px; min-width:0; }

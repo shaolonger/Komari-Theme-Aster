@@ -1,5 +1,5 @@
 import { StanceQuality, StanceUnlock } from "@/components/network/StanceReport";
-import { memo, useId, useState, type ComponentProps } from "react";
+import { lazy, Suspense, memo, useId, useState, type ComponentProps } from "react";
 import { ArrowLeftRight, ChevronDown } from "lucide-react";
 import { NetworkSummary } from "@/components/aurora/AuroraNodeCard";
 import { useHomeRoutes } from "@/hooks/useHomeRoutes";
@@ -8,6 +8,7 @@ import { mediaStatuses, mediaTooltip } from "@/services/mediaPresentation";
 import { regionLabel } from "@/utils/regionLabel";
 import { formatDisplayDateTime } from "@/utils/timeDisplay";
 
+const PerformanceCard = lazy(() => import("../performance/PerformanceCard"));
 const QUOTA_SEGMENTS = 35;
 type Family = "4" | "6";
 const FAMILIES = ["4", "6"] as const;
@@ -158,6 +159,10 @@ export const CrystalNetwork = memo(function CrystalNetwork({ uuid, ping, denseVi
   ComponentProps<typeof NetworkSummary>, "uuid" | "ping" | "denseView"
 >) {
   const { data, displayTimeZone } = useHomeRoutes();
+  const perfId = useId();
+  const [override, toggle] = useState<boolean>();
+  const open = override ?? data?.performance?.expanded ?? false;
+  const enabled = data?.performance?.nodes.includes(uuid);
   const panelId = useId();
   const [expandedOverride, setExpandedOverride] = useState<boolean>();
   const expanded = expandedOverride ?? data?.ipCapabilityExpanded ?? true;
@@ -179,7 +184,14 @@ export const CrystalNetwork = memo(function CrystalNetwork({ uuid, ping, denseVi
   );
   return (
     <>
-      <NetworkSummary uuid={uuid} ping={ping} mode="standard" denseView={denseView} crystal crystalAction={action} />
+      <NetworkSummary uuid={uuid} ping={ping} mode="standard" denseView={denseView} crystal crystalAction={enabled ? <>
+        {action}
+        <button type="button" className="crystal-ip-toggle" aria-expanded={open} aria-controls={perfId}
+          onClick={() => toggle(!open)}>性能<ChevronDown aria-hidden="true" /></button>
+      </> : action} />
+      {enabled && <section id={perfId} aria-label="性能摘要" hidden={!open}>
+        {open && <Suspense fallback={<small>正在读取性能摘要…</small>}><PerformanceCard uuid={uuid}/></Suspense>}
+      </section>}
       {hasDiagnostics && (
         <section id={panelId} className="crystal-panel crystal-diagnostic" aria-label="IP能力" hidden={!expanded}>
           <header className="crystal-diagnostic-header">
