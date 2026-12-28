@@ -1504,6 +1504,10 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     const save=revision=>f.invoke("PUT",perf+"/settings",{revision,config});
     assert.equal((await save(0)).status,400);
     config.diskAccepted=config.linkAccepted=true;
+    config.bandwidth={[A]:{down:-1}};
+    assert.equal((await save(0)).status,400);
+    config.bandwidth={[A]:{down:100,up:50},[B]:{down:10}};
+    config.standardDisk=true;
     assert.equal((await save(0)).status,200);
     assert.equal((await save(0)).status,400);
     assert.equal((await f.invoke("GET",v3+"/public/routes",{},false)).body.performance,undefined);
@@ -1516,6 +1520,7 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     assert.equal(task.operation,"performance");
     assert.equal(task.options.profile,"light");
     assert.equal(task.options.standardCpu,true);
+    assert.equal(task.options.standardDisk,undefined);
     assert.equal((await poll()).body.task,null);
     assert.ok((await beat()).body.activeJobIds.includes(task.id));
     assert.equal((await send("/performance-link",{id:task.id,mode:"down"})).body.payload.length,65536);
@@ -1529,6 +1534,7 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     assert.equal((await send("/result",body)).body.replay,true);
     const overview=(await f.invoke("GET",perf+"?days=7")).body;
     assert.equal(overview.nodes[A].metrics.steal.mid,0);
+    assert.deepEqual(overview.nodes[A].bandwidth,{down:100,up:50});
     assert.equal(overview.nodes[A].metrics.single.count,1);
     assert.ok(overview.nodes[A].ranks.gzip1.total>2500);
     assert.equal(overview.nodes[A].ranks.single,undefined);
@@ -1559,6 +1565,59 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     const again=await fixture(f.root,[A,B],undefined,[A]);
     assert.equal((await again.invoke("GET",perf)).body.nodes[A].metrics.down.mid,52.1);
   }finally{f.close();}
+});
+
+test("v3 benchmark selections round-trip through heartbeat, lease, summary and history",async()=>{
+  const f=await fixture(undefined,[A,B],undefined,[A]);
+  const perf=v2+"/performance", worker=v2+"/workers/node/"+A;
+  const send=(suffix,body)=>f.invoke("POST",worker+suffix,body,false,true);
+  try {
+    await send("/heartbeat",{features:["performance-v1","performance-v2","performance-v3"],tools:["bw_mem","fio"],version:"1.22.0"});
+    const initial=(await f.invoke("GET",perf+"/settings")).body;
+    assert.deepEqual(initial.nodes.find(n=>n.uuid===A).benchmarks,["bw_mem","fio"]);
+    assert.equal(initial.config.standardDisk,false);
+    const config={...initial.config,enabled:true,publish:true,modules:["cpu","ram","disk","net"],
+      nodes:[A,B],standardMemory:true,standardDisk:true,diskAccepted:true,network:"speed",
+      bandwidth:{[A]:{down:200},[B]:{up:55}}};
+    assert.equal((await f.invoke("PUT",perf+"/settings",{revision:0,config})).status,200);
+    await f.invoke("POST",perf+"/run",{nodes:[A]});
+    const task=(await f.invoke("GET",worker+"/poll",{},false,true)).body.task;
+    assert.equal(task.options.standardMemory,true);
+    assert.equal(task.options.standardDisk,true);
+    assert.equal(task.options.extended,false);
+    assert.deepEqual(task.options.modules,["cpu","ram","disk"]);
+    const data={kind:"performance",state:"ok",profile:"standard",cores:2,threads:2,arch:"x86_64",memory:2048,
+      fioVersion:"fio-3.33",values:{bw64:12.7,fio4k:9012}};
+    assert.equal((await send("/result",{id:task.id,data})).status,200);
+    const all=(await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes;
+    assert.deepEqual(Object.keys(all),[A]);
+    assert.deepEqual(all[A].bandwidth,{down:200});
+    assert.ok(all[A].ranks.bw64.total>0);
+    assert.equal(all[A].ranks.fio4k.estimated,true);
+    const hist=(await f.invoke("GET",perf+"/"+A+"/history")).body;
+    assert.equal(hist.distributions.fio4k.bins.reduce((a,b)=>a+b),all[A].ranks.fio4k.total);
+  } finally {f.close();}
+});
+
+test("performance leases gate ranked IO, keep versions and core counts separate and migrate legacy memory opt-ins",()=>{
+  const {validateSample,summarize,config,defaults}=require("../src/performance.js");
+  const options={...defaults,extended:true};
+  delete options.standardMemory;
+  assert.equal(config(options,[]).standardMemory,true);
+  assert.equal(config({...options,standardMemory:false},[]).standardMemory,false);
+  const now=Date.now(),lease={at:now,modules:["disk","ram"],standardDisk:true,standardMemory:true};
+  const data={kind:"performance",state:"ok",profile:"standard",cores:2,threads:2,arch:"aarch64",memory:2048,
+    fioVersion:"fio-3.33",values:{bw64:12.7,fio4k:9012,randRead:35000}};
+  assert.throws(()=>validateSample(data,{...lease,standardDisk:false}));
+  assert.throws(()=>validateSample({...data,profile:"light"},lease));
+  assert.throws(()=>validateSample({...data,cores:8},lease));
+  assert.throws(()=>validateSample({...data,fioVersion:"other"},lease));
+  const row=validateSample(data,lease);
+  const previous=validateSample({...data,fioVersion:"fio-3.43",cores:3,threads:3},{...lease,at:now-30000});
+  const result=summarize([row,previous],{...defaults,modules:["disk","ram"]},now,7).summary;
+  assert.equal(result.fio4k.count,1);
+  assert.equal(result.bw64.count,1);
+  assert.equal(result.randRead.count,2);
 });
 
 test("performance splits windows in the configured timezone and excludes obsolete samples",()=>{

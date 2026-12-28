@@ -848,7 +848,7 @@
 .measurement-points-panel { font-size: 13px; line-height: 1.6; }
 .measurement-points-panel p { margin: 0; font-size: 13px; color: var(--text-secondary); }
 .measurement-points-panel h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.5; color: var(--text-primary); }
-.measurement-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.measurement-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
 .measurement-layout > section, .measurement-probes { min-width: 0; padding: 20px; border: 1px solid var(--border-subtle); border-radius: 14px; gap: 18px; background: var(--surface-a); }
 .measurement-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .measurement-status strong { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
@@ -985,3 +985,17 @@
   .report-module--routes .report-round-health span { min-width: 0; flex: 1 1 72px; }
 }
 .report-module--routes .network-section-heading > .report-actions { flex: 0 0 auto; margin-left: auto; }
+
+#network-advanced > summary { cursor: pointer; font-weight: 600; }
+#network-advanced[open] > summary { margin-bottom: 16px; }
+#agent-detail { scroll-margin-top: 80px; }
+.agent-fleet { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; min-width: 0; }
+.agent-list { max-height: min(46vh, 450px); overflow: auto; border-radius: 12px; border: 1px solid var(--border-subtle); }
+.agent-list table { width: 100%; text-align: left; white-space: nowrap; }
+.agent-list :is(td, th) { padding: 8px 12px; border-bottom: 1px solid var(--border-subtle); }
+.agent-list th { position: sticky; top: 0; background: var(--bg-card, Canvas); backdrop-filter: blur(18px); }
+.agent-list tr[aria-selected=true] { background: color-mix(in srgb, var(--crystal-blue, #2586fc) 9%, transparent); }
+.agent-list td[data-online=true] { color: var(--crystal-green, var(--text-primary)); font-weight: 600; }
+.agent-list td small { display: block; }
+.agent-list td button { padding: 0; min-height: 28px; color: var(--crystal-blue, var(--text-primary)); background: none; border: 0; }
+.agent-list td button:hover { text-decoration: underline; }

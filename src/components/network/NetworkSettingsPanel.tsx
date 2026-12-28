@@ -12,9 +12,9 @@ import { BrowserCheckPanel } from "./BrowserCheckPanel";
 import type { DiagnosticSection } from "@/services/homeDiagnostics";
 import "@/styles/network-observatory.css";
 import "@/styles/network-reports.css";
-type Props = { panel: "routes" | "speeds" | "plans" | "agents" | "targets" | "browser-check" | DiagnosticSection };
+type Props = { panel: "routes" | "speeds" | "plans" | "agents" | "points" | "targets" | "browser-check" | DiagnosticSection };
 export function NetworkSettingsPanel(props: Props) {
-  const active = useStudioSectionActive("network");
+  const active = useStudioSectionActive(props.panel === "agents" ? "agents" : "network");
   return active ? <ActivePanel {...props} /> : null;
 }
 function ActivePanel({ panel }: Props) {
@@ -26,6 +26,7 @@ function ActivePanel({ panel }: Props) {
   const catalog = useQuery({
     queryKey: ["report-catalog"],
     queryFn: reportCatalog,
+    enabled: panel !== "agents" && panel !== "points",
     retry: false,
     staleTime: 30000,
   });
@@ -43,8 +44,8 @@ function ActivePanel({ panel }: Props) {
     return () => cancelAnimationFrame(frame);
   }, [panel, loaded]);
   if (panel === "plans") return <ReportPlanPanel initialNodes={initialNodes} />;
-  if (panel === "agents")
-    return <MeasurementPointsPanel initialNodes={initialNodes} />;
+  if (panel === "agents" || panel === "points")
+    return <MeasurementPointsPanel mode={panel} initialNodes={initialNodes} />;
   if (panel === "targets") return <ReportResourcesPanel />;
   if (!catalog.data)
     return (

@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { useStudioNavigation } from "../settings/SettingsStudio";
 import { api } from "./api";
 import {
   groups,
   lastState,
   type Result,
   type Group,
+  type Bandwidth,
   type Reference,
 } from "./metrics";
 import "./workspace.css";
@@ -16,6 +18,9 @@ type Config = {
   autoUpdate: boolean;
   standardCpu: boolean;
   extended: boolean;
+  standardMemory?: boolean;
+  standardDisk?: boolean;
+  bandwidth?: Record<string, Bandwidth>;
   geekbench: boolean;
   display: boolean;
   expanded: boolean;
@@ -45,6 +50,7 @@ type Settings = {
     group: string;
     ready: boolean;
     industry?: boolean;
+    benchmarks?: string[] | null;
     publicVisible: boolean;
     phase: "running" | "idle" | "queued";
     last?: Result;
@@ -56,6 +62,8 @@ const swap = <T,>(items: T[], key: T) =>
 const path = "performance/settings";
 const cacheKey = ["performance-settings"];
 export default function PerformanceSettings({ visible }: { visible: boolean }) {
+  const navigate = useStudioNavigation();
+  const [batch, setBatch] = useState<Bandwidth>({});
   const client = useQueryClient();
   const settings = useQuery({
     queryKey: cacheKey,
@@ -71,6 +79,8 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
   const data = settings.data;
   if (!data) return <p>{settings.error?.message || "正在读取设置…"}</p>;
   const c = draft?.config ?? data.config;
+  const modern = c.bandwidth != null;
+  const withRates = modern && c.modules.includes("net");
   const matches = data.nodes.filter((n) =>
     [n.name, n.group, n.uuid]
       .join(" ")
@@ -84,6 +94,33 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
       revision: draft?.revision ?? data.revision,
       config: { ...c, ...patch },
     });
+  function rateInput(key: "down" | "up", node?: Settings["nodes"][number]) {
+    const pair = node ? c.bandwidth?.[node.uuid] : batch;
+    return (
+      <input
+        className="pf-limit"
+        aria-label={
+          (node?.name ?? "批量") +
+          (key === "down" ? " 额定下行" : " 额定上行") +
+          " Mbps"
+        }
+        type="number"
+        min={0.01}
+        max={1000000}
+        step="any"
+        placeholder="未设"
+        value={pair?.[key] ?? ""}
+        onChange={(e) => {
+          const next = { ...pair };
+          if (e.target.value) next[key] = Number(e.target.value);
+          else delete next[key];
+          if (node)
+            update({ bandwidth: { ...c.bandwidth, [node.uuid]: next } });
+          else setBatch(next);
+        }}
+      />
+    );
+  }
   async function submit(type: "save" | "run" | "reference", body: unknown) {
     if (busy) return;
     work(true);
@@ -131,6 +168,8 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
       | "autoUpdate"
       | "standardCpu"
       | "extended"
+      | "standardMemory"
+      | "standardDisk"
       | "geekbench"
       | "display"
       | "expanded"
@@ -144,7 +183,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
       <label>
         <input
           type="checkbox"
-          checked={c[k]}
+          checked={!!c[k]}
           onChange={() => update({ [k]: !c[k] })}
         />
         {label}
@@ -186,11 +225,19 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
           {toggle("expanded", "默认展开性能摘要")}
           {toggle("publish", "向访客公开所选公开节点的实测与排名")}
         </div>
-        <p>
-          使用网络观测插件的探测器，需 v1.21.0
-          或更高版本。默认仅管理员可见，开启公开后访客也能查看近 30
-          天历史。此处单独保存。
-        </p>
+        <div className="pf-row">
+          <p>
+            与网络观测共用探测器。
+            {modern
+              ? "独立内存与磁盘基准需探测器 v1.22.0 或以上。"
+              : "请升级网络观测插件至 1.32.0 或以上以配置分项基准和额定带宽。"}
+            默认仅管理员可见，公开后访客可见所选公开节点的额定带宽和近 30
+            天历史。
+          </p>
+          <button type="button" onClick={() => navigate("agents")}>
+            管理探测器 →
+          </button>
+        </div>
         <section>
           <div className="pf-row">
             <h3>性能参考库 · Spare Cores</h3>
@@ -205,6 +252,8 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
               <div className="pf-tools">
                 <b>{data.reference.count} 款 CPU</b>
                 <b>{data.reference.counts.gzip1} 条单核实测</b>
+                <b>{data.reference.counts.bw64 ?? "—"} 条内存实测</b>
+                <b>{data.reference.counts.fio4k ?? "—"} 条磁盘实测</b>
                 <a
                   href={
                     "https://github.com/SpareCores/sc-inspector-data/tree/" +
@@ -260,10 +309,19 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   "standardCpu",
                   "单核行业实测 · Gzip 1。首次下载并缓存 3.5 MiB 固定文本压缩包，可用内存低于 96 MiB 或首次下载磁盘余量不足 128 MiB 时跳过。",
                 )}
-              {(c.modules.includes("cpu") || c.modules.includes("ram")) &&
+              {(c.modules.includes("cpu") ||
+                (!modern && c.modules.includes("ram"))) &&
                 toggle(
                   "extended",
-                  "扩展实测 · 使用本机已安装的 stress-ng 0.17.08 / 0.20.01 和 bw_mem。每档 CPU 约 10 秒，轻量模式跳过。",
+                  modern
+                    ? "CPU 扩展实测 · stress-ng 0.17.08 / 0.20.01，每档约 10 秒，轻量模式跳过。"
+                    : "扩展实测 · 使用本机 stress-ng 和 bw_mem，轻量模式跳过。",
+                )}
+              {modern &&
+                c.modules.includes("ram") &&
+                toggle(
+                  "standardMemory",
+                  "内存行业实测 · bw_mem 全核读取 64 MiB。仅限标准模式 2–4 核，每核需 64 MiB，另留 192 MiB。未测时保留复制速度。",
                 )}
               {c.modules.includes("cpu") &&
                 toggle(
@@ -275,7 +333,13 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
           {c.modules.includes("disk") &&
             toggle(
               "diskAccepted",
-              "允许临时磁盘写入，每轮最多 64 MiB，轻量模式最多 16 MiB。空间不足或不支持直读写时跳过。",
+              "允许基础磁盘测试临时写入，每轮最多 64 MiB，轻量模式最多 16 MiB。空间不足或不支持直读写时跳过。",
+            )}
+          {modern &&
+            c.modules.includes("disk") &&
+            toggle(
+              "standardDisk",
+              "磁盘行业实测 · 额外写入 256 MiB 临时文件，使用 fio 3.x 执行 4K QD1 直读约 12 秒。仅标准模式，需可用内存 512 MiB、磁盘余量 1 GiB。工作集与公开单盘样本不同，排名为估算。",
             )}
           {c.modules.includes("net") && (
             <>
@@ -408,6 +472,32 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
               </button>
             </div>
           </div>
+          {withRates && (
+            <>
+              <p>
+                额定带宽（Mbps）按购买规格分别填写。利用率 = 该方向实测中位数 ÷
+                额定带宽。留空仅显示实测。面板短传含建连耗时，建议优先复用三网测速。
+              </p>
+              <div className="pf-tools">
+                <label>下行 {rateInput("down")}</label>
+                <label>上行 {rateInput("up")}</label>
+                <button
+                  type="button"
+                  disabled={!configured.length || !Object.keys(batch).length}
+                  onClick={() => {
+                    const bandwidth = { ...c.bandwidth };
+                    configured.forEach(({ uuid }) => {
+                      bandwidth[uuid] = { ...bandwidth[uuid], ...batch };
+                    });
+                    update({ bandwidth });
+                  }}
+                >
+                  填入全部已选节点（{configured.length} 台）
+                </button>
+                <small>只覆盖已填写的方向，保存后生效。</small>
+              </div>
+            </>
+          )}
           <div className="pf-scroll">
             <table>
               <thead>
@@ -416,6 +506,12 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   <th>分组</th>
                   <th>探测器</th>
                   <th>强制轻量</th>
+                  {withRates && (
+                    <>
+                      <th>额定下行</th>
+                      <th>额定上行</th>
+                    </>
+                  )}
                   <th>最近本机检测</th>
                   <th>操作</th>
                 </tr>
@@ -447,6 +543,28 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                               ? "基础实测 · 需升级"
                               : "就绪"
                             : "离线或需升级"}
+                      {modern &&
+                        n.ready &&
+                        !c.light.includes(n.uuid) &&
+                        ((c.modules.includes("disk") && c.standardDisk) ||
+                          (c.modules.includes("ram") && c.standardMemory)) && (
+                          <small className="pf-tools-note">
+                            {!n.benchmarks
+                              ? "分项基准需升级"
+                              : [
+                                  c.modules.includes("disk") &&
+                                    c.standardDisk &&
+                                    !n.benchmarks.includes("fio") &&
+                                    "未发现 fio",
+                                  c.modules.includes("ram") &&
+                                    c.standardMemory &&
+                                    !n.benchmarks.includes("bw_mem") &&
+                                    "未发现 bw_mem",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                          </small>
+                        )}
                     </td>
                     <td>
                       <input
@@ -461,6 +579,12 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                         }
                       />
                     </td>
+                    {withRates && (
+                      <>
+                        <td>{rateInput("down", n)}</td>
+                        <td>{rateInput("up", n)}</td>
+                      </>
+                    )}
                     <td>{lastState(n.last)}</td>
                     <td>
                       <button

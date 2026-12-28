@@ -11,6 +11,8 @@ import { useNodeMeta } from "@/hooks/useNode";
 import { usePerformance } from "./api";
 import {
   channel,
+  diskNote,
+  utilization,
   change,
   delta,
   details,
@@ -18,7 +20,9 @@ import {
   groups,
   measures,
   headline,
+  measurementHint,
   percentile,
+  rankSummary,
   rankTone,
 } from "./metrics";
 import "./card.css";
@@ -66,6 +70,8 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
       <div className="perf-tiles">
         {primary.map((m, i) => {
           const s = node.metrics[m],
+            rank = node.ranks?.[m],
+            usage = utilization(node, m),
             Icon = icons[i],
             group = measures[m][0];
           return (
@@ -74,7 +80,7 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
               data-perf={group}
               to={details(uuid, m)}
               title={
-                (m === "down" ? channel(data) + " · " : "") +
+                (group === "net" ? channel(data) + " · " : "") +
                 measures[m][1] +
                 " · " +
                 (s
@@ -88,40 +94,58 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
               </b>
               <strong>{fmt(s?.mid)}</strong>
               <small>
-                {m === "down"
-                  ? data.network === "panel"
-                    ? "短传"
-                    : "下行"
-                  : m === "randRead"
-                    ? "4K 读"
-                    : m === "gzip1"
-                      ? "Gzip"
-                      : m === "single"
-                        ? "zlib"
-                        : m === "geek6"
-                          ? "GB6"
-                          : i === 0
-                            ? "div16"
-                            : m === "bw64"
-                              ? "读取"
-                              : "复制"}{" "}
+                {group === "net"
+                  ? (data.network === "panel" ? "短传" : "") +
+                    (m.startsWith("down") ? "↓" : "↑")
+                  : m === "fio4k"
+                    ? "fio 4K"
+                    : m === "randRead"
+                      ? "4K 读"
+                      : m === "gzip1"
+                        ? "Gzip"
+                        : m === "single"
+                          ? "zlib"
+                          : m === "geek6"
+                            ? "GB6"
+                            : i === 0
+                              ? "div16"
+                              : m === "bw64"
+                                ? "读取"
+                                : "复制"}{" "}
                 {measures[m][2]}
               </small>
               <span
-                data-tone={!peak ? rankTone(node.ranks?.[m]) : "none"}
+                data-tone={!peak ? rankTone(rank) : "none"}
                 title={
-                  node.ranks?.[m]
-                    ? "Spare Cores · " + node.ranks[m]?.total + " 条公开实测"
-                    : undefined
+                  peak || !s
+                    ? undefined
+                    : usage
+                      ? channel(data) +
+                        " · " +
+                        usage.caption +
+                        (data.network === "panel"
+                          ? "。短传含建连时间，不代表峰值带宽。"
+                          : "")
+                      : rank
+                        ? "Spare Cores · " +
+                          rankSummary(rank) +
+                          (rank.estimated ? "。" + diskNote : "")
+                        : measurementHint(
+                            m,
+                            node.profile === "light",
+                            data.network,
+                          )
                 }
               >
                 {!s
                   ? "待实测"
                   : peak
                     ? change(s)
-                    : node.ranks?.[m]
-                      ? percentile(node.ranks[m])
-                      : "仅实测"}
+                    : usage
+                      ? "达 " + (usage.percent >= 1000 ? ">999%" : usage.text)
+                      : rank
+                        ? percentile(rank)
+                        : "仅实测"}
               </span>
             </Link>
           );

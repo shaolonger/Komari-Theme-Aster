@@ -33,6 +33,7 @@ const modules = {
     "swapPages",
   ],
   disk: [
+    "fio4k",
     "randRead",
     "randWrite",
     "seqRead",
@@ -50,6 +51,9 @@ const defaults = {
   autoUpdate: true,
   standardCpu: true,
   extended: false,
+  standardMemory: false,
+  standardDisk: false,
+  bandwidth: {},
   geekbench: false,
   display: false,
   expanded: false,
@@ -74,6 +78,9 @@ function config(input, inventory) {
     autoUpdate: input.autoUpdate !== false,
     standardCpu: input.standardCpu !== false,
     extended: input.extended === true,
+    standardMemory: (input.standardMemory ?? input.extended) === true,
+    standardDisk: input.standardDisk === true,
+    bandwidth: {},
     geekbench: input.geekbench === true,
   };
   for (const key of [
@@ -99,6 +106,28 @@ function config(input, inventory) {
     )
       throw new Error("检测范围无效，请刷新清单");
     c[key] = [...new Set(input[key])];
+  }
+  const limits = input.bandwidth ?? {};
+  if (typeof limits !== "object" || Array.isArray(limits))
+    throw new Error("带宽配置无效");
+  for (const [id, limit] of Object.entries(limits)) {
+    if (
+      !ids.has(id) ||
+      !UUID.test(id) ||
+      !limit ||
+      typeof limit !== "object" ||
+      Array.isArray(limit)
+    )
+      throw new Error("带宽节点无效，请刷新清单");
+    const pair = {};
+    for (const direction of ["down", "up"]) {
+      const v = limit[direction];
+      if (v == null) continue;
+      if (!Number.isFinite(v) || v < 0.01 || v > 1000000)
+        throw new Error("额定带宽需在 0.01 至 1000000 Mbps 之间，未设置请留空");
+      pair[direction] = v;
+    }
+    if (Object.keys(pair).length) c.bandwidth[id] = pair;
   }
   c.light = c.light.filter((id) => c.nodes.includes(id));
   if (c.enabled && (!c.nodes.length || !c.modules.length))
@@ -175,6 +204,17 @@ function validateSample(data, lease) {
     for (const [key, v] of Object.entries(data.values || {})) {
       if (
         !allowed.includes(key) ||
+        (key === "fio4k" &&
+          (!lease.standardDisk ||
+            data.profile !== "standard" ||
+            typeof data.fioVersion !== "string" ||
+            !/^fio-3\.\d{1,3}$/.test(data.fioVersion) ||
+            v <= 0)) ||
+        (key === "bw64" &&
+          (lease.standardMemory === false ||
+            data.profile !== "standard" ||
+            data.cores !== data.threads ||
+            v <= 0)) ||
         !Number.isFinite(v) ||
         v < 0 ||
         v > 1e12 ||
@@ -199,11 +239,11 @@ function validateSample(data, lease) {
         .filter(
           (v) =>
             typeof v === "string" &&
-            /^(cpu|ram|disk|net|gzip|stress|geek|bw):(space|disabled|memory|unavailable|version|input|light|cores)$/.test(
+            /^(cpu|ram|disk|net|gzip|stress|geek|bw|fio):(space|disabled|memory|unavailable|version|input|light|cores)$/.test(
               v,
             ),
         )
-        .slice(0, 8)
+        .slice(0, 9)
     : [];
   return {
     at: lease.at,
@@ -219,6 +259,7 @@ function validateSample(data, lease) {
           threads: data.threads,
           memory: data.memory,
           arch: data.arch,
+          ...(values.fio4k ? { fioVersion: data.fioVersion } : {}),
         }),
   };
 }
@@ -260,9 +301,13 @@ function summarize(rows, c, now, days) {
               row.profile,
               mod === "cpu"
                 ? row.cores + "c-" + row.threads + "t"
-                : mod === "ram"
-                  ? Math.max(1, Math.round(row.memory / 256)) + "x256M"
-                  : "direct-qd1",
+                : k === "bw64"
+                  ? row.cores + "c-64M-rd"
+                  : k === "fio4k"
+                    ? row.fioVersion + "-256M-qd1"
+                    : mod === "ram"
+                      ? Math.max(1, Math.round(row.memory / 256)) + "x256M"
+                      : "direct-qd1",
             ].join("/");
       const item = (series[k] ||= { basis, points: [] });
       // Newest first. Don't pool across upgrades, profiles or endpoints.
@@ -424,7 +469,17 @@ function createPerformance(ctx, { route, auth, save }) {
       zones: M.TIMEZONES,
       reference: reference.info(),
       revision: s.perf?.revision || 0,
-      config: { ...defaults, ...s.perf?.config },
+      config: {
+        ...defaults,
+        ...s.perf?.config,
+        standardMemory:
+          s.perf?.config.standardMemory ?? s.perf?.config.extended === true,
+        bandwidth: Object.fromEntries(
+          s.inventory
+            .filter((n) => s.perf?.config.bandwidth?.[n.uuid])
+            .map((n) => [n.uuid, s.perf.config.bandwidth[n.uuid]]),
+        ),
+      },
       nodes: s.inventory.map((n) => {
         const worker = s.workers["node:" + n.uuid],
           task = s.perf?.tasks[n.uuid];
@@ -434,6 +489,12 @@ function createPerformance(ctx, { route, auth, save }) {
           group: n.group,
           publicVisible: n.publicVisible === true,
           industry: worker?.features?.includes("performance-v2") === true,
+          benchmarks:
+            worker?.features?.includes("performance-v3") === true
+              ? (worker.tools || []).filter(
+                  (t) => t === "bw_mem" || t === "fio",
+                )
+              : null,
           ready:
             !!worker &&
             Date.now() - worker.seenAt < 90000 &&
@@ -532,10 +593,31 @@ function createPerformance(ctx, { route, auth, save }) {
     }
     delete t.manual;
     t.cooldown = now + 60000;
+    const v3 = s.workers[w.key].features.includes("performance-v3");
+    const light = c.light.includes(w.id);
+    const memory =
+      !light &&
+      modules.includes("ram") &&
+      (c.standardMemory ?? c.extended) === true;
+    // Earlier runners use a single switch for stress-ng and bw_mem.
+    // Never add a test the administrator did not select.
+    const cpu = !light && modules.includes("cpu") && c.extended === true;
+    const extended = v3
+      ? cpu
+      : (cpu || memory) &&
+        (!modules.includes("cpu") || cpu) &&
+        (!modules.includes("ram") || memory);
     t.lease = {
       id: crypto.randomUUID(),
       at: now,
       until: now + (c.geekbench ? 360000 : 180000),
+      standardMemory: v3 ? memory : extended && memory,
+      standardDisk:
+        v3 &&
+        !light &&
+        modules.includes("disk") &&
+        c.diskAccepted &&
+        c.standardDisk === true,
       modules,
     };
     save(s);
@@ -544,11 +626,17 @@ function createPerformance(ctx, { route, auth, save }) {
       operation: "performance",
       options: {
         modules,
-        profile: c.light.includes(w.id) ? "light" : "standard",
+        profile: light ? "light" : "standard",
+        ...(v3
+          ? {
+              standardMemory: t.lease.standardMemory,
+              standardDisk: t.lease.standardDisk,
+            }
+          : {}),
         ...(s.workers[w.key]?.features?.includes("performance-v2")
           ? {
               standardCpu: c.standardCpu !== false,
-              extended: c.extended === true,
+              extended,
               geekbench: c.geekbench === true,
             }
           : {}),
@@ -645,6 +733,9 @@ function createPerformance(ctx, { route, auth, save }) {
         }
         nodes[id] = {
           metrics: entry.summary,
+          ...(c.modules.includes("net") && c.bandwidth?.[id]
+            ? { bandwidth: c.bandwidth[id] }
+            : {}),
           profile: entry.profile,
           threads: entry.threads,
           reference: ref.model(models.get(id)),

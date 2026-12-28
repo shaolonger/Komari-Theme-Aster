@@ -15,7 +15,7 @@
    curl -fsSL https://github.com/shaolonger/Komari-Theme-Aster/releases/latest/download/Aster-Network-Observatory-install.sh | sudo sh
    ```
 
-3. 向导填写面板 URL、**节点 UUID**、网络观测探测器密钥。UUID 来自 Komari 节点信息，不是 komari-agent token。已有相同面板/UUID 的配置可回车保留旧密钥。没有密钥时，在工作室 → 网络观测 → 探测器与测量点生成一次性凭证。
+3. 向导填写面板 URL、**节点 UUID**、网络观测探测器密钥。UUID 来自 Komari 节点信息，不是 komari-agent token。已有相同面板/UUID 的配置可回车保留旧密钥。没有密钥时，在工作室 → 探测器管理生成一次性凭证。
 4. 确认服务在线且实例页显示 `runner 1.9.0`。只升级面板不会升级 VPS。若新配置覆盖旧安装，重新执行此命令会保留现有凭证；向导核实连接后启动服务。
 
 支持 systemd 的 Debian/Ubuntu、RHEL 系 dnf/yum、openSUSE zypper；NextTrace 支持已校验的 amd64、arm64、armv7、riscv64。容器、非 systemd 或其他系统并不冒称一键支持。软件更新依赖联网访问 GitHub 与系统软件源。
@@ -98,7 +98,7 @@ sudo journalctl -u aster-network-observatory-agent --since '40 minutes ago' --no
 
 ## 首页线路与统一配置
 
-「主页三网线路」与「主页延迟检测」同级。前者控制卡片显示、管理员预览、访客发布与摘要重建；后者配置 Komari Ping，需通过顶部保存主题草稿。检测方案、探测器与测量点、目标端点各自独立保存并立即生效。返回实例后可按当前 VPS 立即检测，批量方案中心可执行整个关联范围。
+「主页三网线路」与「主页延迟检测」同级。前者控制卡片显示、管理员预览、访客发布与摘要重建；后者配置 Komari Ping，需通过顶部保存主题草稿。检测方案、大陆测量点与公网地址、目标端点各自独立保存并立即生效。返回实例后可按当前 VPS 立即检测，批量方案中心可执行整个关联范围。
 
 首次升级后会从仍保留的新版路由报告重建摘要。内置带网络名称的回程和 Globalping 公共去程均可汇总；每个方向与地址族独立。管理员不必先公开自己的测量，访客仅能查看明确发布的可见节点。卡片提供对应轮次入口；无覆盖与接口错误分开显示。
 

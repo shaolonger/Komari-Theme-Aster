@@ -11,13 +11,18 @@ import {
 } from "@/services/nativeObservatory";
 import { formatNetworkTime, installCommand, resetNodeCommand } from "./shared";
 import { NetworkDrawer } from "./NetworkDrawer";
+import { AgentFleet } from "./AgentFleet";
+import { useStudioNavigation } from "@/components/settings/SettingsStudio";
 import { NodeSwitcher } from "@/components/instance/NodeSwitcher";
 
 export function MeasurementPointsPanel({
+  mode,
   initialNodes = [],
 }: {
+  mode: "agents" | "points";
   initialNodes?: string[];
 }) {
+  const navigate = useStudioNavigation();
   const query = useQuery({
     queryKey: ["measurement-points"],
     queryFn: nativeCatalog,
@@ -60,6 +65,7 @@ export function MeasurementPointsPanel({
       await Promise.all([
         cache.invalidateQueries({ queryKey: ["measurement-points"] }),
         cache.invalidateQueries({ queryKey: ["report-catalog"] }),
+        cache.invalidateQueries({ queryKey: ["performance-settings"] }),
       ]);
       setMessage(success);
     } catch (e) {
@@ -88,14 +94,28 @@ export function MeasurementPointsPanel({
       setConfirm(null);
     }, registered ? "新凭证已生成，旧凭证已失效；请在对应 VPS 写入新密钥" : "接入凭证已生成，请在对应 VPS 执行安装命令并输入密钥");
   }
-  const featureNames: Record<string, string> = { "stance-ip": "Stance IP 质量与解锁", "report-v3": "成组报告", "latency-samples": "延迟采样", "full-mtr": "逐跳路由", "speed-intervals": "测速分段", "http-speed": "HTTP 测速", "tcp-quality": "TCP 质量", "public-speed": "公共测速", "tcpquality-full": "TcpQuality 完整检测", "nodequality-full": "NodeQuality 完整检测", "ip-quality": "IP 质量检测", "media-unlock": "流媒体和 AI 解锁检测" };
+  const featureNames: Record<string, string> = { "performance-v1": "基础性能", "performance-v2": "单核与内存基准", "performance-v3": "独立内存与磁盘基准", "stance-ip": "Stance IP 质量与解锁", "report-v3": "成组报告", "latency-samples": "延迟采样", "full-mtr": "逐跳路由", "speed-intervals": "测速分段", "http-speed": "HTTP 测速", "tcp-quality": "TCP 质量", "public-speed": "公共测速", "tcpquality-full": "TcpQuality 完整检测", "nodequality-full": "NodeQuality 完整检测", "ip-quality": "IP 质量检测", "media-unlock": "流媒体和 AI 解锁检测" };
+  function selectNode(next: string) {
+    setUuid(next);
+    setAddress(null);
+    setIpv4(null);
+    setIpv6(null);
+    setPort(null);
+    setCredential(null);
+    setConfirm(null);
+  }
   return (
     <div className="network-form measurement-points-panel">
-      <p className="measurement-intro">
-        在 VPS
-        上运行探测器，采集回程、延迟和测速。大陆测量点用于去程及双向测速，可供多个方案复用。公共
-        Globalping 覆盖由每轮实际发现确认。
-      </p>
+      {mode === "agents" ? <>
+        <div className="network-actions">
+          <button type="button" onClick={() => navigate("network")}>配置网络观测</button>
+          <button type="button" onClick={() => navigate("performance")}>配置性能观测</button>
+        </div>
+        <AgentFleet data={data} current={selected} busy={busy} onSelect={selectNode} act={act} />
+      </> : <div className="network-actions">
+        <p>大陆测量点用于去程与双向测速，可供多个方案复用。</p>
+        <button type="button" onClick={() => navigate("agents")}>进入探测器管理</button>
+      </div>}
       {data.inventoryError && (
         <p role="alert">清单刷新失败：{data.inventoryError}</p>
       )}
@@ -103,17 +123,9 @@ export function MeasurementPointsPanel({
         Komari 完整地址
         <input value={base} onChange={(e) => setBase(e.target.value)} />
       </label>
-      <NodeSwitcher className="measurement-node-switcher" label="VPS" nodes={data.inventory} currentUuid={selected} onSelect={(next) => {
-        setUuid(next);
-        setAddress(null);
-        setIpv4(null);
-        setIpv6(null);
-        setPort(null);
-        setCredential(null);
-        setConfirm(null);
-      }} />
+      <NodeSwitcher className="measurement-node-switcher" label="VPS" nodes={data.inventory} currentUuid={selected} onSelect={selectNode} />
       <div className="measurement-layout">
-      <section className="network-section measurement-agent">
+      {mode === "agents" ? <section className="network-section measurement-agent" id="agent-detail">
         <h3>VPS 探测器</h3>
         <div className="measurement-status"><strong>{node?.name || "请选择 VPS"}</strong><span data-online={!!online}>{online ? "在线" : worker ? "离线" : registered ? "等待连接" : "未接入"}</span></div>
         <dl className="measurement-facts"><div><dt>当前版本</dt><dd>{worker?.version || "尚未上报"}</dd></div><div><dt>最后连接</dt><dd>{worker ? formatNetworkTime(worker.seenAt) : "尚无记录"}</dd></div><div><dt>建议版本</dt><dd>{data.runnerRelease?.version || "更新插件后可查看"}</dd></div></dl>
@@ -152,8 +164,7 @@ export function MeasurementPointsPanel({
           </button>
         </div>
         </details>}
-      </section>
-      <section className="network-section measurement-endpoint">
+      </section> : <section className="network-section measurement-endpoint">
         <h3>VPS 公网地址与测速端口</h3>
         <p>
           去程需要可达公网地址。IPv4 和 IPv6
@@ -210,9 +221,9 @@ export function MeasurementPointsPanel({
         >
           保存公网地址
         </button>
-      </section>
+      </section>}
       </div>
-      <section className="network-section measurement-probes">
+      {mode === "points" && <section className="network-section measurement-probes">
         <h3>大陆测量点</h3>
         <div className="native-field-grid">
           {(
@@ -286,7 +297,7 @@ export function MeasurementPointsPanel({
             </button>
           </article>
         ))}
-      </section>
+      </section>}
       {credential && (
         <section className="network-credential-reveal">
           <strong>密钥仅显示一次</strong>

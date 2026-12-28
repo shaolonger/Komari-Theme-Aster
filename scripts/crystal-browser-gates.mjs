@@ -587,6 +587,8 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   await waitFor("#network-ip-capability .report-checkbox input:checked");
   const browserPanel = "#network-browser-check";
   const browserNode = browserPanel + " .home-speeds-publish-nodes label:first-child input";
+  failGate(await cdp.value("document.querySelector('#network-advanced')?.open===false"), "Browser checks must stay collapsed");
+  await click("#network-advanced summary");
   await waitFor(browserNode);
   failGate(await cdp.value(`!document.querySelector('#network-browser-check input:checked') &&
     document.querySelector('#network-browser-check').textContent.includes('已发现浏览器')`), "Browser opt-in must default to off");
@@ -647,7 +649,7 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   failGate(await cdp.value("performance.getEntriesByType('resource').filter(x=>x.name.includes('/performance?')).length===1"),"Expected one shared ranking request");
   for(const [name,label] of [["dark","暗色"],["light","亮色"]]){
     await chooseTheme(name,label);
-    for(const w of [390,1440]){
+    for(const w of [320,390,1440]){
       await metric(w);
       await waitFor(card+" .perf-tiles");
       if (process.env.BROWSER_PERF_PREVIEW && w===390){
@@ -657,10 +659,19 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
       failGate(await cdp.value(`[...document.querySelectorAll('.perf-card,.perf-tiles a')].every(el=>el.scrollWidth<=el.clientWidth+1)`),"Performance tile overflow "+name+" "+w);
     }
   }
-  failGate(await cdp.value(`document.querySelector('${card} .perf-tiles a').textContent.includes("单核")&&document.querySelector('${card} .perf-tiles a').textContent.includes("前 12%")&&!document.querySelector('.perf-card').textContent.includes("同组")`),"Single-core ranking is not primary");
+  failGate(await cdp.value(`document.querySelector('${card} .perf-tiles a').textContent.includes("单核")&&document.querySelector('${card} .perf-tiles a').textContent.includes("超 2%")&&!document.querySelector('.perf-card').textContent.includes("同组")`),"Single-core ranking is not primary");
+  failGate(await cdp.value(`(() => {
+    const [cpu,ram,disk,network]=document.querySelectorAll('${card} .perf-tiles [data-tone]');
+    return cpu.title.includes("107 / 4040") && cpu.title.includes("2.65%") &&
+      ram.textContent==="超 80%" && ram.title.includes("1 条同分") &&
+      disk.textContent==="约超 70%" && disk.title.includes("fio") &&
+      network.textContent==="达 91.7%" && network.title.includes("短传") &&
+      document.querySelector('.crystal-card[data-node="node-1"] [data-perf="disk"] span').textContent==="仅实测";
+  })()`),"Performance ranks or coverage explanations are inconsistent");
   failGate(await cdp.value("!performance.getEntriesByType('resource').some(x=>x.name.includes('/ladder')||x.name.includes('spare-cores'))"),"Home requested an external data table");
   await click(card+" .perf-tiles a");
   await waitFor(".pf-bars");
+  failGate(await cdp.value('document.querySelector(".pf-distribution").textContent.includes("107 / 4040")'),"Detail lost outranked sample count");
   await waitFor(".pf-plot");
   if(process.env.BROWSER_PERF_PREVIEW){
     const shot=await cdp.call("Page.captureScreenshot",{format:"png"});
@@ -668,10 +679,24 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   }
   await click(".pf .pf-tools a");
   await waitFor(".pf-board .pf-score");
+  failGate(await cdp.value('document.querySelector(".pf-location").textContent.includes("超 2%")'),"Ladder percentile disagrees with card");
   failGate(await cdp.value("document.querySelector('.pf-board h1').textContent==='性能天梯'&&document.querySelector('.pf-board').textContent.includes('aws/c7i.large')"),"External ladder missing");
+  await cdp.call("Page.navigate",{url:origin+"/instance/node-0?focus=performance&metric=down"});
+  await waitFor(".pf-usage progress");
+  failGate(await cdp.value(`document.querySelector('.pf-usage').textContent.includes('91.7%') && document.querySelector('.pf-split').textContent.includes('85.3%')`),"Directional utilization missing");
+  await cdp.call("Page.navigate",{url:origin+"/instance/node-0?focus=performance&metric=fio4k"});
+  await waitFor(".pf-bars");
+  failGate(await cdp.value("document.querySelector('.pf-distribution').textContent.includes('约超 70%')"), "Estimated disk placement missing");
+  await click(".pf .pf-tools a");
+  await waitFor(".pf-board .pf-score");
+  failGate(await cdp.value('document.querySelector(".pf-location").textContent.includes("约超 70%")'),"Disk position missing from ladder");
   await cdp.call("Page.navigate",{url:origin+"/?view=theme-manage&section=performance"});
   await waitFor(".pf-settings input[type=time]");
   failGate(await cdp.value("document.querySelector('.pf-settings').textContent.includes('Spare Cores')&&!document.querySelector('.pf-settings input[type=file]')"),"Automatic reference missing");
   failGate(await cdp.value("document.querySelector('.pf-settings input[type=time]').offsetWidth>0"),"Performance section is hidden");
+  failGate(await cdp.value(`[...document.querySelectorAll('.pf-settings label')].filter(l=>/内存行业实测|磁盘行业实测/.test(l.textContent)&&!l.querySelector("input").checked).length===2`),"New benchmarks must be opt-in");
+  await cdp.value(`(()=>{const el=document.querySelector('.pf-settings input[aria-label="批量 额定下行 Mbps"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"200");el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+  await cdp.value(`[...document.querySelectorAll('.pf-settings button')].find(b=>b.textContent.includes('填入全部')).click()`);
+  await waitUntil(cdp,`document.querySelector('.pf-settings input[aria-label="sample 额定下行 Mbps"]').value==='200'`,2000);
   return { crystal: "light and dark palettes, fixed card width, per-node Ping bindings, city-independent routes, round meters and unified IP capability", layouts };
 }

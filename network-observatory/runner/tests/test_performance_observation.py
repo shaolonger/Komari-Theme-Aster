@@ -97,3 +97,41 @@ class PerformanceObservation(unittest.TestCase):
             native._geekbench(values)
             self.assertIn("--no-upload",run.call_args.args[0])
             self.assertEqual(values["geek6"],2019)
+
+    def test_independent_standard_memory_and_disk_guards(self):
+        options = dict(profile="standard", standardMemory=True, standardDisk=True,
+                       diskAccepted=True, modules=["ram", "disk"])
+        with patch.object(native, "_memory_rates"), patch.object(native, "_disk_rates"), \
+                patch.object(native, "_bw64") as bw, patch.object(native, "_score_cpu") as cpu, \
+                patch.object(native, "_fio_read", return_value=(7890, "fio-3.43")) as fio:
+            for capacity, expected in [((256, 128, 1), ["bw:light", "fio:light"]),
+                                       ((1024, 310, 2), ["bw:memory", "fio:memory"])]:
+                with patch.object(native, "performance_capacity", return_value=capacity):
+                    result = native.performance(options, ".", None)
+                    for reason in expected:
+                        self.assertIn(reason, result["skipped"])
+                    fio.assert_not_called()
+                    bw.assert_not_called()
+            with patch.object(native, "performance_capacity", return_value=(1024, 800, 2)):
+                native.performance(dict(options, diskAccepted=False, standardMemory=False), ".", None)
+                fio.assert_not_called()
+                bw.assert_not_called()
+                result = native.performance(options, ".", None)
+                fio.assert_called_once()
+                bw.assert_called_once()
+                cpu.assert_not_called()
+                self.assertEqual(result["values"]["fio4k"], 7890)
+                self.assertEqual(result["fioVersion"], "fio-3.43")
+
+    def test_fio_refuses_small_disks_and_cleans_up_on_cancel(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(native, "execute", return_value=(0, "fio-3.33", "")) as call:
+            with patch.object(native.shutil, "disk_usage", return_value=Mock(free=512*native._MIB)):
+                with self.assertRaises(BufferError):
+                    native._fio_read(d)
+                call.assert_not_called()
+            with patch.object(native.shutil, "disk_usage", return_value=Mock(free=2048*native._MIB)), \
+                    patch.object(native, "cancelled", return_value=True):
+                with self.assertRaises(TimeoutError):
+                    native._fio_read(d)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(list(Path(d).iterdir()), [])

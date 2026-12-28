@@ -10,7 +10,9 @@ import {
   ladderKey,
   ladderMetrics,
   measures,
+  diskNote,
   percentile,
+  rankSummary,
   type Entry,
   type LadderKey,
   type Reference,
@@ -71,13 +73,8 @@ export default function Ranking() {
   const unit = isModel ? "MB/s" : isDisk ? "IOPS" : measures[metric][2];
   const current = board.data?.commit === overview.data?.reference?.commit;
   const ref = current ? node?.reference : undefined;
-  const rank =
-    current && !isModel && !isDisk ? node?.ranks?.[metric] : undefined;
-  const score = isModel
-    ? ref?.score
-    : isDisk
-      ? undefined
-      : node?.metrics[metric]?.mid;
+  const rank = current && !isModel ? node?.ranks?.[metric] : undefined;
+  const score = isModel ? ref?.score : node?.metrics[metric]?.mid;
   const index = isModel
     ? list.findIndex((row) => row.name === ref?.name)
     : rank
@@ -176,7 +173,7 @@ export default function Ranking() {
               {isModel
                 ? "按各型号单线程 Gzip 实测中位数排序。同型号 VPS 的配额与调度表现可能不同。"
                 : isDisk
-                  ? "公开 fio 3.43 单盘 4K 随机读取，QD1。工作集和设备不同，本机小文件测试仅在详情中展示。"
+                  ? diskNote
                   : metric === "gzip1"
                     ? "单线程 Gzip 级别 1，固定 Dickens 文本。排名仅覆盖收录的云实例，反映压缩吞吐。"
                     : metric === "bw64"
@@ -190,7 +187,7 @@ export default function Ranking() {
                             ? "使用实例全部逻辑 CPU。"
                             : "使用单个工作线程。")}
             </p>
-            {selected && !isDisk && (
+            {selected && (
               <div className="pf-row pf-location">
                 <select
                   aria-label="定位节点"
@@ -203,7 +200,7 @@ export default function Ranking() {
                     </option>
                   ))}
                 </select>
-                <strong>
+                <strong title={rank && rankSummary(rank)}>
                   {isModel
                     ? ref
                       ? ref.name + " · #" + ref.rank + " / " + ref.total

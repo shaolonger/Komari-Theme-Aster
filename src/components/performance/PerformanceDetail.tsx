@@ -14,7 +14,11 @@ import {
   lower,
   measures,
   headline,
+  measurementHint,
+  utilization,
+  diskNote,
   percentile,
+  rankSummary,
   ladderKey,
   primary,
   type Metric,
@@ -175,6 +179,7 @@ export default function PerformanceDetail({
       ? (series?.points.slice(0, stats?.count).reverse() ?? [])
       : [];
   const rank = node.ranks?.[active];
+  const usage = utilization(node, active);
   const distribution =
     history.data?.commit === data.reference?.commit
       ? history.data?.distributions?.[active]
@@ -280,15 +285,42 @@ export default function PerformanceDetail({
             <b>{ref ? "#" + ref.rank + " / " + ref.total : "型号未收录"}</b>
           </Link>
         </div>
+        {usage && (
+          <div className="pf-usage">
+            <b>{usage.caption}</b>
+            <progress
+              max={100}
+              value={Math.min(100, usage.percent)}
+              aria-label={usage.caption}
+            />
+            <small>
+              {channel(data)} ·{" "}
+              {data.network === "panel"
+                ? "短传包含建连时间，不能代表端口峰值。"
+                : "反映当前线路的实测吞吐。"}
+              {usage.percent > 100 &&
+                " 实测超过额定值，请核对带宽设置或突发能力。"}
+            </small>
+          </div>
+        )}
+        {rank?.estimated && <p>{diskNote}</p>}
+        {stats &&
+          !usage &&
+          !rank &&
+          (headline(node).includes(active) ||
+            active.startsWith("down") ||
+            active.startsWith("up")) && (
+            <p>
+              {measurementHint(active, node.profile === "light", data.network)}
+            </p>
+          )}
         {stats && rank && distribution && (
           <div className="pf-distribution">
             <div className="pf-row">
               <b>
                 {measures[active][1]} · {percentile(rank)}
               </b>
-              <small>
-                收录 {rank.total} 条实测，{rank.ahead} 条高于本机
-              </small>
+              <small>{rankSummary(rank)}</small>
             </div>
             <div className="pf-bars" aria-label="公开样本性能分布">
               {distribution.bins.map((count, i) => (
@@ -362,7 +394,7 @@ export default function PerformanceDetail({
                   <th>平峰</th>
                   <th>高峰</th>
                   <th>变化</th>
-                  <th>行业参考</th>
+                  <th>行业参考 / 利用率</th>
                 </tr>
               </thead>
               {primary.map((m) => {
@@ -388,7 +420,8 @@ export default function PerformanceDetail({
                           (node.metrics[k] || k === m || k === active),
                       )
                       .map((k) => {
-                        const s = node.metrics[k];
+                        const s = node.metrics[k],
+                          rate = utilization(node, k);
                         return (
                           <tr
                             key={k}
@@ -407,7 +440,16 @@ export default function PerformanceDetail({
                             <td>{fmt(s?.day)}</td>
                             <td>{fmt(s?.peak)}</td>
                             <td>{change(s)}</td>
-                            <td>{percentile(node.ranks?.[k])}</td>
+                            <td
+                              title={
+                                rate?.caption ??
+                                (node.ranks?.[k] && rankSummary(node.ranks[k]))
+                              }
+                            >
+                              {rate
+                                ? "达 " + rate.text
+                                : percentile(node.ranks?.[k])}
+                            </td>
                           </tr>
                         );
                       })}
@@ -438,7 +480,7 @@ export default function PerformanceDetail({
             平峰 {stats?.dayCount ?? 0} 次 · 高峰 {stats?.peakCount ?? 0}{" "}
             次。变化为高峰相对平峰的中位数变化，基准为零时留空。
           </p>
-          {stats && !rank && (
+          {stats && !rank && !usage && (
             <small>此项仅展示本机实测，没有同口径的行业排名。</small>
           )}
           {measures[active][0] === "net" && (

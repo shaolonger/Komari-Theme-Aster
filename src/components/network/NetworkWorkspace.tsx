@@ -88,7 +88,7 @@ export function NetworkWorkspace({
           </small>
         </div>
         <a
-          href={`/?view=theme-manage&section=network&panel=agents&nodes=${encodeURIComponent(uuid)}`}
+          href={`/?view=theme-manage&section=agents&nodes=${encodeURIComponent(uuid)}`}
         >
           管理探测器
         </a>

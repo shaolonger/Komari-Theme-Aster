@@ -1544,15 +1544,66 @@ def _score_cpu(values, threads, cpus):
         values[("div" if count == 1 else "full") + version[1][:2]] = float(match[1])
 
 
-def _bw64(values, threads):
+def bw_tool():
     tool = shutil.which("bw_mem")
-    if not tool:
-        tool = next((str(p) for p in Path("/usr/lib/lmbench/bin").glob("*/bw_mem") if p.is_file()), "bw_mem")
+    if tool:
+        return tool
+    base = Path("/usr/lib/lmbench/bin")
+    for path in (base / "bw_mem", *base.glob("*/bw_mem")):
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+
+
+def _bw64(values, threads):
+    tool = bw_tool() or "bw_mem"
     code, out, err = execute([tool, "-P", str(threads), "64M", "rd"], timeout=10, env=dict(os.environ, LC_ALL="C"))
     match = re.search(r"^64(?:\.0+)?\s+([\d.]+)\s*$", out + "\n" + err, re.M)
     if code or not match:
         raise RuntimeError("bw")
     values["bw64"] = float(match[1]) / 1000
+
+
+def _fio_read(directory):
+    # The controller never supplies a device, filename, job file or command.
+    if shutil.disk_usage(directory).free < 1024 * _MIB:
+        raise BufferError()
+    env = dict(os.environ, LC_ALL="C")
+    code, version, _ = execute(["fio", "--version"], timeout=4, env=env)
+    version = version.strip()
+    if code or not re.fullmatch(r"fio-3\.\d{1,3}", version):
+        raise ValueError("version")
+    with tempfile.TemporaryDirectory(prefix="fio-", dir=directory) as root:
+        deadline = time.monotonic() + 30
+        with (Path(root) / "sample").open("xb") as sample:
+            for _ in range(256):
+                if cancelled() or time.monotonic() > deadline:
+                    raise TimeoutError()
+                sample.write(os.urandom(_MIB))
+            sample.flush()
+            os.fsync(sample.fileno())
+        if cancelled():
+            raise RuntimeError("cancelled")
+        code, raw, _ = execute([
+            "fio", "--readonly", "--output-format=json", "--max-jobs=2",
+            "--name=randread_4k_qd1", "--filename=sample", "--allow_file_create=0",
+            "--size=256M", "--ioengine=libaio", "--direct=1", "--invalidate=0",
+            "--rw=randread", "--bs=4k", "--iodepth=1", "--numjobs=1",
+            "--time_based", "--ramp_time=2", "--runtime=10"],
+            timeout=22, env=env, cwd=root)
+        if code:
+            raise RuntimeError("fio")
+        try:
+            report = json.loads(raw)
+            job, = report["jobs"]
+            read = job["read"]
+            iops = float(read["iops"])
+            if (report["fio version"] != version or job["error"] != 0 or
+                    read["runtime"] < 10000 or job["write"]["io_bytes"] or
+                    not math.isfinite(iops) or iops <= 0):
+                raise ValueError("fio")
+        except (KeyError, TypeError, ValueError) as err:
+            raise RuntimeError("fio") from err
+        return iops, version
 
 
 def _geekbench(values):
@@ -1568,7 +1619,7 @@ def _geekbench(values):
     values.update(geek6=int(single[1]), geekMulti=int(multi[1]))
 
 
-def _standards(options, directory, values, skipped, light, threads, cpus):
+def _standards(options, directory, values, skipped, light, threads, cpus, metadata):
     modules = options.get("modules", [])
     tests = []
     if "cpu" in modules and options.get("standardCpu") is True:
@@ -1578,10 +1629,18 @@ def _standards(options, directory, values, skipped, light, threads, cpus):
             skipped.append("stress:light")
         elif "cpu" in modules:
             tests.append(("stress", 256, lambda: _score_cpu(values, threads, cpus)))
+    if options.get("standardMemory", options.get("extended")) is True:
         if "ram" in modules and (light or threads != cpus):
             skipped.append("bw:light" if light else "bw:cores")
         elif "ram" in modules:
             tests.append(("bw", 192 + threads * 64, lambda: _bw64(values, threads)))
+    if "disk" in modules and options.get("standardDisk") is True and options.get("diskAccepted") is True:
+        if light:
+            skipped.append("fio:light")
+        else:
+            def run_fio():
+                values["fio4k"], metadata["fioVersion"] = _fio_read(directory)
+            tests.append(("fio", 512, run_fio))
     if "cpu" in modules and options.get("geekbench") is True:
         if light or cpus > 4:
             skipped.append("geek:light" if light else "geek:cores")
@@ -1638,8 +1697,9 @@ def performance(options, directory, link):
             skipped.append(name + ":space")
         except (OSError, ValueError, RuntimeError, MemoryError, AttributeError, TimeoutError):
             skipped.append(name + ":unavailable")
-    _standards(options, directory, values, skipped, light, threads, cpus)
-    return {"kind": "performance", "state": "partial" if skipped and values else "ok" if values else "failed",
+    metadata = {}
+    _standards(options, directory, values, skipped, light, threads, cpus, metadata)
+    return {**metadata, "kind": "performance", "state": "partial" if skipped and values else "ok" if values else "failed",
             "profile": "light" if light else "standard", "threads": threads, "cores": cpus, "memory": total,
             "arch": os.uname().machine, "skipped": skipped,
             "values": {k: round(v, 5) for k, v in values.items() if math.isfinite(v) and v >= 0}}

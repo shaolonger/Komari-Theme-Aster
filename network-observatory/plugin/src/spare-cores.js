@@ -86,7 +86,8 @@ function ranked(items) {
   });
   return items;
 }
-// Rank against external samples only. Equal values share the first position.
+// Scores are sorted descending. Keep both bounds so ties count neither as
+// faster instances nor as instances strictly outperformed by this VPS.
 function placement(list, score) {
   if (!list.length || !Number.isFinite(score) || score <= 0) return;
   let lo = 0,
@@ -96,10 +97,19 @@ function placement(list, score) {
     if (list[mid].score > score) lo = mid + 1;
     else hi = mid;
   }
+  const ahead = lo;
+  hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid].score >= score) lo = mid + 1;
+    else hi = mid;
+  }
   return {
-    ahead: lo,
+    ahead,
+    below: list.length - lo,
     total: list.length,
-    top: Math.min(100, Math.max(1, Math.ceil((100 * lo) / list.length))),
+    // Retain top for themes up to 1.51.0.
+    top: Math.min(100, Math.max(1, Math.ceil((100 * ahead) / list.length))),
   };
 }
 function indexData(data) {
@@ -163,8 +173,11 @@ function indexData(data) {
   function compare(metrics) {
     const ranks = {};
     for (const key of columns) {
-      if (metrics[key] && key !== "fio4k")
-        ranks[key] = placement(list(key), metrics[key].mid);
+      if (metrics[key]) {
+        const rank = placement(list(key), metrics[key].mid);
+        if (rank)
+          ranks[key] = key === "fio4k" ? { ...rank, estimated: true } : rank;
+      }
     }
     return ranks;
   }

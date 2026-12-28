@@ -34,7 +34,7 @@ CONFIG_PATH = Path("/etc/aster-network-observatory/agent.json")
 SERVICE_NAME = "aster-network-observatory-agent.service"
 SERVICE_DIR = Path("/usr/local/libexec/aster-network-observatory")
 INIT_DIR = Path("/etc/init.d")
-RUNNER_VERSION = "1.21.0"
+RUNNER_VERSION = "1.22.0"
 RUN_INSTANCE = uuid.uuid4().hex
 POLL_SECONDS = 15
 REQUEST_TIMEOUT = 25
@@ -258,8 +258,13 @@ def heartbeat(config, stop):
                     pass  # Older helpers only support TcpQuality.
             active = native.active_tasks() + [t["id"] for t in (helper_tasks or [])]
             observations = {}
+            tools = [x for x in ("curl", "nexttrace", "traceroute", "mtr", "iperf3", "openssl", "nping") if shutil.which(x)]
             if config.get("role", "node") == "node":
-                features.extend(("performance-v1", "performance-v2"))
+                features.extend(("performance-v1", "performance-v2", "performance-v3"))
+                if native.bw_tool():
+                    tools.append("bw_mem")
+                if shutil.which("fio"):
+                    tools.append("fio")
                 missing = native.missing_diagnostic_tools()
                 observations["missingDiagnosticTools"] = missing
                 if not missing:
@@ -268,7 +273,7 @@ def heartbeat(config, stop):
                     if native.browser_path():
                         features.append("browser-ready")
                 observations["trafficReset"] = traffic_cycle()
-            response = api_request(config, "heartbeat", method="POST", body={"version": RUNNER_VERSION, "instanceId": RUN_INSTANCE, "tools": [x for x in ("curl", "nexttrace", "traceroute", "mtr", "iperf3", "openssl", "nping") if shutil.which(x)], "authScheme": native.auth_scheme(), "features": features, "activeJobIds": list(dict.fromkeys(active)), **observations})
+            response = api_request(config, "heartbeat", method="POST", body={"version": RUNNER_VERSION, "instanceId": RUN_INSTANCE, "tools": tools, "authScheme": native.auth_scheme(), "features": features, "activeJobIds": list(dict.fromkeys(active)), **observations})
             if "activeJobIds" in response:
                 allowed = set(response["activeJobIds"])
                 global _helper_allowed

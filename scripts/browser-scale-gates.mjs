@@ -530,13 +530,14 @@ const server = createServer(async (request, response) => {
   }
   if(fixture.perf && url.pathname.startsWith("/api/aster-network-observatory/v2/")){
     const now=Date.now();
-    const stats={basis:"aarch64/light/1c-1t",at:now,day:150,peak:100,mid:125,count:2,dayCount:1,peakCount:1};
-    const reference={commit:"a".repeat(40),count:104,date:"2026-12-17",source:"Spare Cores",counts:{gzip1:4040}};
+    const stats={basis:"aarch64/standard/2c-2t",at:now,day:60.55,peak:40.55,mid:50.55,count:2,dayCount:1,peakCount:1};
+    const reference={commit:"a".repeat(40),count:104,date:"2026-12-17",source:"Spare Cores",counts:{gzip1:4040,bw64:4049,fio4k:854}};
     if(url.pathname.endsWith("/ladder"))return sendJson(response,{...reference,metric:url.searchParams.get("metric"),items:[{name:"aws/c7a.xlarge",model:"AMD EPYC 9R14",rank:1,score:152},{name:"aws/c7i.large",model:"Intel Xeon Platinum 8488C",rank:2,score:93}]});
     const metrics={gzip1:stats,single:stats,multi:stats,copy:{...stats,mid:38.9},randRead:{...stats,mid:23142},down:{...stats,mid:18.34}};
-    if(url.pathname.endsWith("/history"))return sendJson(response,{commit:reference.commit,distributions:{gzip1:{max:160,bins:[2,5,9,7,4,2,1]}},series:Object.fromEntries(Object.keys(metrics).map(m=>[m,{basis:stats.basis,points:[{v:100,at:now,day:"2026-01-02",peak:true},{v:150,at:now-36000000,day:"2026-01-01",peak:false}]}]))});
-    if(url.pathname.endsWith("/settings"))return sendJson(response,{reference,revision:1,config:{autoUpdate:true,standardCpu:true,nodes:["node-0"],light:[],modules:["cpu","ram"],enabled:true,scheduled:true,display:true,times:["10:00","21:00"],timezone:"Asia/Shanghai",peakStart:19,peakEnd:24},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"sample",ready:true}]});
-    return sendJson(response,{reference,nodes:{"node-0":{reference:{name:"AMD EPYC 9R14",source:"Spare Cores",date:reference.date,rank:16,total:104},ranks:{gzip1:{ahead:451,total:4040,top:12}},profile:"light",threads:1,metrics},"node-1":{metrics}},peakStart:19,peakEnd:24,timezone:"Asia/Shanghai",network:"panel"});
+    const standardMetrics={...metrics,bw64:{...stats,mid:27.8},fio4k:{...stats,mid:9214},up:{...stats,mid:12.8}};
+    if(url.pathname.endsWith("/history"))return sendJson(response,{commit:reference.commit,distributions:{gzip1:{max:160,bins:[2,5,9,7,4,2,1]},fio4k:{max:50000,bins:[3,6,9,3,1]}},series:Object.fromEntries(Object.keys(standardMetrics).map(m=>[m,{basis:stats.basis,points:[{v:stats.peak,at:now,day:"2026-01-02",peak:true},{v:stats.day,at:now-36000000,day:"2026-01-01",peak:false}]}]))});
+    if(url.pathname.endsWith("/settings"))return sendJson(response,{reference,revision:1,config:{autoUpdate:true,standardCpu:true,standardDisk:false,standardMemory:false,bandwidth:{},network:"panel",nodes:["node-0"],light:[],modules:["cpu","ram","disk","net"],enabled:true,scheduled:true,display:true,times:["10:00","21:00"],timezone:"Asia/Shanghai",peakStart:19,peakEnd:24},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"sample",ready:true}]});
+    return sendJson(response,{reference,nodes:{"node-0":{reference:{name:"AMD EPYC 9R14",source:"Spare Cores",date:reference.date,rank:16,total:104},ranks:{gzip1:{ahead:3933,total:4040,below:107,top:98},bw64:{ahead:808,total:4049,below:3240,top:20},fio4k:{ahead:256,total:854,below:598,estimated:true}},bandwidth:{down:20,up:15},profile:"standard",threads:2,metrics:standardMetrics},"node-1":{metrics,profile:"light",ranks:{gzip1:{ahead:3933,total:4040,top:98}}}},peakStart:19,peakEnd:24,timezone:"Asia/Shanghai",network:"panel"});
   }
   if (fixture.ui && url.pathname === "/api/admin/client/list") return sendJson(response, nodeList(fixture.nodes).map(node => fixture.docs ? node : ({ ...node, capability_ping: false })));
   if (fixture.ui && url.pathname === "/api/admin/ping") return sendJson(response, fixturePingTaskNames(fixture).map((name, index) => ({ id: index + 1, name, type: "icmp", interval: 60, clients: nodeList(fixture.nodes).map((node) => node.uuid) })));
@@ -1722,10 +1723,10 @@ try {
     await cdp.value(`Array.from(document.querySelectorAll('.report-plan-panel button')).find(b=>b.textContent.includes('预览每台')).click()`);
     await waitUntil(cdp,`document.querySelector('.report-coverage-preview details')!==null`,2000);
     if(process.env.BROWSER_GATE_SCREENSHOT)await captureScreenshot(cdp,`${process.env.BROWSER_GATE_SCREENSHOT}.report-plan-mobile-${appearance}.png`);
-    failGate(await cdp.value(`['主页延迟检测','主页三网线路','检测方案','探测器与测量点','目标端点'].every(title=>Array.from(document.querySelectorAll('.aster-studio-panel h2')).some(e=>e.textContent===title))`), 'network center panels missing');
+    failGate(await cdp.value(`['主页延迟检测','主页三网线路','检测方案','大陆测量点与公网地址','目标端点','高级设置'].every(title=>Array.from(document.querySelectorAll('.aster-studio-panel h2')).some(e=>e.textContent===title))`), 'network center panels missing');
     failGate(await cdp.value(`!document.body.textContent.includes('旧版单次检测与历史') && !document.body.textContent.includes('工具诊断与旧计划') && !document.body.textContent.includes('兼容与迁移')`), 'removed network functionality is still visible');
     failGate(await cdp.value(`Array.from(document.querySelectorAll('.report-target-checklist input:checked')).length===1`),'instance shortcut lost selected VPS');
-    await cdp.value(`document.querySelector('#network-agents').scrollIntoView({block:'start'})`);
+    await cdp.value(`document.querySelector('#network-points').scrollIntoView({block:'start'})`);
     await cdp.value(`document.querySelector('input[aria-label="搜索并选择VPS"]').focus()`);
     await cdp.call('Input.insertText',{text:'2 scale'});
     await waitUntil(cdp,`document.querySelectorAll('.measurement-node-switcher [role="option"]').length===1 && document.querySelector('.measurement-node-switcher [role="option"]').textContent.includes('Scale Node 2')`,2000);
@@ -1758,6 +1759,7 @@ try {
     await cdp.value(`localStorage.setItem('appearance',JSON.stringify(${JSON.stringify(appearance)}))`);
     await cdp.call('Page.navigate',{url:`http://127.0.0.1:${address.port}/?view=theme-manage&section=network&panel=agents&nodes=node-0`});
     await waitUntil(cdp,`document.querySelector('.measurement-install pre')?.textContent.includes('--upgrade') && document.querySelector('.measurement-install pre')?.textContent.includes('--enable-tcpquality-full')`,6000);
+    failGate(await cdp.value(`document.querySelector('.aster-studio-nav [aria-current="page"]').textContent.includes('探测器管理') && !document.querySelector('.measurement-endpoint') && !!document.querySelector('.agent-list')`),'legacy agent link did not open the shared fleet');
     const mutations=requestCounts.get('measurement-maintenance')?.['credential-mutation']||0;
     await cdp.value(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedUpgrade=text}}});Array.from(document.querySelectorAll('.measurement-install button')).find(b=>b.textContent==='复制升级命令').click()`);
     await waitUntil(cdp,`window.__copiedUpgrade?.includes('--upgrade') && window.__copiedUpgrade?.includes('--enable-tcpquality-full')`,2000);
@@ -1790,7 +1792,7 @@ try {
   await waitUntil(cdp,`document.querySelector('.network-credential-reveal code')?.textContent.length===64`,2000);
   failGate((requestCounts.get('measurement-maintenance')?.['credential-mutation']||0)===mutationsBeforeReset+1,'confirmed reset did not issue exactly one credential');
   failGate(await cdp.value(`(()=>{const command=document.querySelector('.network-credential-reveal pre').textContent;return command.includes('agent.py configure') && command.includes('--upgrade --enable-tcpquality-full') && command.includes(' && ')})()`),'reset must configure the new credential before enabling the full executor');
-  await cdp.call('Page.navigate',{url:`http://127.0.0.1:${address.port}/?view=theme-manage&section=network&panel=agents&nodes=node-1`});
+  await cdp.call('Page.navigate',{url:`http://127.0.0.1:${address.port}/?view=theme-manage&section=agents&nodes=node-1`});
   await waitUntil(cdp,`Array.from(document.querySelectorAll('.measurement-agent button')).some(b=>b.textContent==='生成 VPS 接入凭证')`,6000);
   failGate(await cdp.value(`document.querySelector('.measurement-install pre').textContent.includes('--enable-tcpquality-full') && !document.querySelector('.measurement-install pre').textContent.includes('--upgrade')`),'new VPS install command must enable the shared full executor');
   await cdp.value(`(()=>{const select=document.querySelector('.measurement-install select');select.value='lite';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -1798,6 +1800,13 @@ try {
   await cdp.value(`Array.from(document.querySelectorAll('.measurement-agent button')).find(b=>b.textContent==='生成 VPS 接入凭证').click()`);
   await waitUntil(cdp,`document.querySelector('.network-credential-reveal pre')?.textContent.includes('--enable-tcpquality-full')`,2000);
   failGate(await cdp.value(`!document.querySelector('.network-credential-reveal pre').textContent.includes('agent.py configure') && document.querySelector('.network-credential-reveal pre').textContent.includes("--profile 'lite'")`),'new VPS credential command must remain a fresh installation with the selected profile');
+  await waitUntil(cdp,`document.querySelectorAll('.agent-list td input:enabled').length===2`,2000);
+  await cdp.value(`document.querySelector('.agent-fleet .network-actions button').click()`);
+  await cdp.value(`Array.from(document.querySelectorAll('.agent-fleet button')).find(b=>b.textContent==='开启自动更新').click()`);
+  await waitUntil(cdp,`document.querySelector('dialog[open] h2')?.textContent.includes('2 台 VPS')`,2000);
+  await cdp.value(`Array.from(document.querySelectorAll('dialog[open] button')).find(b=>b.textContent==='确认修改').click()`);
+  await waitUntil(cdp,`document.querySelector('.agent-fleet [role=status]')?.textContent.includes('已更新 2 台')`,3000);
+  failGate(pointFixture.updatePolicies['node:node-0']?.enabled===true&&pointFixture.updatePolicies['node:node-1']?.enabled===true,'selected worker policies not updated');
   results.push({measurementMaintenance:'visible upgrade command, credential mutation isolation, reset cancellation/confirmation, default-off opt-in policy and uniform typography; three base appearances at 1440/390px'});
   activeFixture = { backend: BACKEND_PROFILES.official.id, nodes: 3, ui: true, network: true, reports: true, run: 'route-metadata' };
   for (const appearance of ['light','dark','system']) {
@@ -2144,7 +2153,7 @@ try {
     failGate(await cdp.value(`document.documentElement.scrollWidth <= innerWidth + 1`), 'Studio overflows mobile viewport');
     for (const [device, width, height] of [['desktop', 1440, 1000], ['mobile', 390, 844]]) {
       await cdp.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: device === 'mobile' });
-      for (const [index, section] of ['appearance', 'overview', 'views', 'assets', 'network'].entries()) {
+      for (const [index, section] of ['appearance', 'overview', 'views', 'assets', 'agents', 'network', 'performance'].entries()) {
         await cdp.value(`document.querySelectorAll('.aster-studio-nav nav button')[${index}].click()`);
         await waitUntil(cdp, `document.activeElement === document.querySelector('.aster-studio-heading h1')`, 2_000);
         failGate(await cdp.value(`document.documentElement.scrollWidth <= innerWidth + 1`), `Studio ${section} overflows ${device} viewport`);
@@ -2156,7 +2165,7 @@ try {
     await waitUntil(cdp, `document.documentElement.dataset.appearance === 'dark' && document.querySelector('.aster-studio-nav') !== null`, 8_000);
     for (const [device, width, height] of [['desktop', 1440, 1000], ['mobile', 390, 844]]) {
       await cdp.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: device === 'mobile' });
-      for (const [index, section] of ['appearance', 'overview', 'views', 'assets', 'network'].entries()) {
+      for (const [index, section] of ['appearance', 'overview', 'views', 'assets', 'agents', 'network', 'performance'].entries()) {
         await cdp.value(`document.querySelectorAll('.aster-studio-nav nav button')[${index}].click()`);
         await waitUntil(cdp, `document.activeElement === document.querySelector('.aster-studio-heading h1')`, 2_000);
         failGate(await cdp.value(`document.documentElement.scrollWidth <= innerWidth + 1`), `Studio ${section} overflows ${device} viewport`);

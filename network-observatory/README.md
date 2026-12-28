@@ -1,8 +1,10 @@
 # Aster 网络观测
 
-主题 **1.48.0** / 插件 **1.28.0** / 探测器 **1.18.0**。支持 Komari ≥1.4.3，独立探测器通过出站 HTTPS 领取任务，不需要 Web SSH 或 Agent 远程执行权限。
+主题 **1.52.0** / 插件 **1.32.0** / 探测器 **1.22.0**。支持 Komari ≥1.4.3，独立探测器通过出站 HTTPS 领取任务，不需要 Web SSH 或 Agent 远程执行权限。
 
-所有配置统一在 **Aster 工作室 → 网络观测**：
+在 **工作室 → 探测器管理**（`/?view=theme-manage&section=agents`）管理网络与[性能观测](../docs/performance.md)共用的 VPS 探测器。可按节点名称、分组、版本、工具或在线状态筛选，点击名称进入维护，批量勾选可修改自动更新偏好。旧版探测器链接仍可定位对应 VPS。
+
+**工作室 → 网络观测** 提供以下面板。
 
 | 面板 | 用途 | 保存方式 |
 | --- | --- | --- |
@@ -11,9 +13,9 @@
 | 主页三网测速 | 计量说明、首页显示、访客发布范围、重建摘要 | 面板独立保存，立即生效 |
 | 主页流量重置 | 首页总开关及按 VPS 显示月度重置周期、已过及剩余天数 | 面板独立保存，立即生效 |
 | 主页IP能力 | 统一配置晶透卡片的双栈 IP 分类、风险评分和解锁结果 | 面板独立保存，立即生效 |
-| 浏览器深度检测 | 按 VPS 启用 Claude 和 Meta AI 网页渲染复核，默认全部关闭 | 独立保存，领取任务时生效 |
+| 高级设置 → 浏览器深度检测（默认折叠） | 按 VPS 启用 Claude 和 Meta AI 网页渲染复核，默认全部关闭 | 独立保存，领取任务时生效 |
 | 检测方案 | 报告模块、目标、定时、VPS 与分组继承 | 可直接保存或先预览覆盖与容量 |
-| 探测器与测量点 | VPS / 大陆设备凭证、在线状态、能力、公网双栈地址及测速端口 | 凭证与地址操作立即生效 |
+| 大陆测量点与公网地址 | 大陆设备凭证、在线状态、VPS 公网双栈地址及测速端口 | 凭证与地址操作立即生效 |
 | 目标端点 | 内置目录、自定义 HTTP / iperf3 / TCP 目标及授权条件 | 面板独立保存，立即生效 |
 
 入口：`/?view=theme-manage&section=network`。首页快捷入口带上所选 VPS；实例页专注关联方案、当前 VPS 的立即检测和轮次报告，编辑时进入同一个配置中心。`/network-observatory` 也直接进入此中心。
@@ -39,7 +41,7 @@
 
 [Claude 和 Gemini 判定逻辑](https://github.com/Stance-git/ip-quality/blob/5be043a7579f01e5c90f9bf76a32656dc08c1a6f/ip.sh#L2560-L2685)使用匿名请求。Claude 结合 API 状态、跳转和地区，排除地区限制后，400、401、405 均可判解锁。Gemini 结合 Google 定位、应用页、重定向和限流等信号。解锁不保证登录后能正常对话。
 
-在「网络观测 → 浏览器深度检测」可按 VPS 单独开启复核，默认关闭。Claude 或 Meta AI 返回失败、未知或需验证时，浏览器观察会单列在判定依据中，保留 Stance 原始判定。
+在「网络观测 → 高级设置 → 浏览器深度检测」可按 VPS 单独开启复核，默认关闭。Claude 或 Meta AI 返回失败、未知或需验证时，浏览器观察会单列在判定依据中，保留 Stance 原始判定。
 
 浏览器需自行在选定的 VPS 安装。探测器检查 `/usr/bin/chromium`、`chromium-browser`、`google-chrome-stable` 和 `google-chrome`。心跳只报告是否找到可执行文件。运行时沿用非 root 账号和浏览器沙箱，需允许相应的用户命名空间。每个探测器同时最多运行一个浏览器，单次页面检查限时 17 秒。Linux 可用内存低于 384 MiB、解析不到同地址族的公网地址、浏览器缺失或无法启动时，保留轻量检测结果。
 
@@ -78,7 +80,7 @@
 **Komari CPU 升高修复（1.14.1）**：面板插件 **1.11.1** 缓存解析后的状态、按测量端索引任务，空闲轮询不写盘、心跳合并写入，减少重复调度及历史清理。只需覆盖更新面板插件；已有探测器仍为 **1.10.0**，无需重装或重置密钥。详见[排查与验证步骤](../docs/network-observatory-cpu.md)。
 
 1. 从[最新 Release](https://github.com/shaolonger/Komari-Theme-Aster/releases/latest) 下载主题和插件 ZIP，在 Komari 分别上传更新。批准插件 API 路由与读取节点清单的系统 RPC 权限。插件只调用 `admin:listClients`，不调用远程命令接口。
-2. 在「探测器与测量点」选 VPS，生成凭证，复制安装命令到 VPS 运行，在隐藏提示中粘贴密钥。已有相同面板 / UUID 的密钥可在升级向导中回车保留。
+2. 在「探测器管理」选 VPS，生成凭证，复制安装命令到 VPS 运行，在隐藏提示中粘贴密钥。已有相同面板 / UUID 的密钥可在升级向导中回车保留。
 3. 需要本次路由元数据采集修复的 VPS 执行一键升级，确认探测器显示 **1.9.1**。旧探测器原有检测继续可用，更新面板插件不会重置凭证：
 
    ```sh
@@ -147,7 +149,7 @@ Alpine 3.21 的 1 CPU / 128 MiB 安装与服务回归继续单独验证，另加
 
 ## 保留凭证升级与可选自动更新（1.14.0）
 
-先更新主题 **1.14.0** 和面板插件 **1.11.0**。在「探测器与测量点」选择 VPS 后，安装 / 升级命令始终可见，复制命令不会调用凭证接口。现有身份使用 `--upgrade --profile preserve`：不再提示输入密钥，不写入已有面板地址、UUID、密钥或安装模式，也不增装工具。旧探测器首次执行时会引导加载新维护程序，随后即可选择自动更新。root 登录省略 sudo。
+先更新主题 **1.14.0** 和面板插件 **1.11.0**。在「探测器管理」选择 VPS 后，安装 / 升级命令始终可见，复制命令不会调用凭证接口。现有身份使用 `--upgrade --profile preserve`：不再提示输入密钥，不写入已有面板地址、UUID、密钥或安装模式，也不增装工具。旧探测器首次执行时会引导加载新维护程序，随后即可选择自动更新。root 登录省略 sudo。
 
 ```sh
 curl -fsSL https://github.com/shaolonger/Komari-Theme-Aster/releases/latest/download/Aster-Network-Observatory-install.sh | sudo sh -s -- --upgrade --profile preserve --server-url 'https://你的面板地址' --node-uuid '你的节点UUID'
@@ -167,7 +169,7 @@ curl -fsSL https://github.com/shaolonger/Komari-Theme-Aster/releases/latest/down
 
 「检测方案」中的“TcpQuality 完整检测”独立于已有的轻量 TCP 建连质量检测。它调用上游 TcpQuality 的 `--all`；自动档位根据内存和容器限制选择标准或低内存模式，低内存模式使用 `-p 1`，不缩减检测项目。支持固定间隔和按时区设置每天多个时刻；同一 VPS 的上一轮尚未结束时，重叠轮次会记录为跳过。VPS 详情的「TCP 质量」可查看各次报告、状态和原始结果，管理员可删除不再需要的完整报告。
 
-工作室「探测器与测量点」生成的 VPS 安装和升级命令默认包含 `--enable-tcpquality-full`，启用 TcpQuality 和 NodeQuality 共用的本机特权执行器。手写安装命令仍需显式传入该参数；已安装但未启用执行器的 VPS 需要执行一次保留凭证升级命令，自动更新不会自动开启该能力。执行器仅在完整检测任务触发时下载并以 root 身份运行上游脚本；NodeQuality 报告会上传第三方服务，请先确认你信任上游来源。
+工作室「探测器管理」生成的 VPS 安装和升级命令默认包含 `--enable-tcpquality-full`，启用 TcpQuality 和 NodeQuality 共用的本机特权执行器。手写安装命令仍需显式传入该参数；已安装但未启用执行器的 VPS 需要执行一次保留凭证升级命令，自动更新不会自动开启该能力。执行器仅在完整检测任务触发时下载并以 root 身份运行上游脚本；NodeQuality 报告会上传第三方服务，请先确认你信任上游来源。
 
 ```sh
 curl -fsSL https://github.com/shaolonger/Komari-Theme-Aster/releases/latest/download/Aster-Network-Observatory-install.sh | sudo sh -s -- --upgrade --enable-tcpquality-full

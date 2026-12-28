@@ -34,12 +34,53 @@ test("Spare Cores sample integrity, equivalent names, unknown SKUs and separate 
     2019,
   );
   const all = [{ score: 5 }, { score: 3 }, { score: 3 }, { score: 2 }];
-  assert.deepEqual(placement(all, 3), { ahead: 1, total: 4, top: 25 });
+  assert.deepEqual(placement(all, 3), {
+    ahead: 1,
+    below: 1,
+    total: 4,
+    top: 25,
+  });
   assert.equal(placement(all, 1).top, 100);
   assert.equal(placement(all, 9).top, 1);
   assert.equal(placement(all, 0), undefined);
   assert.throws(() =>
     check({ ...seed, rows: seed.rows.slice(1).concat([seed.rows[1]]) }),
+  );
+});
+test("outperformed counts exclude all ties, even at both ends and on memory results", () => {
+  const list = [5, 5, 4, 3, 3].map((score) => ({ score }));
+  for (const value of [2, 3, 3.01, 4, 5, 5.1]) {
+    const rank = placement(list, value);
+    assert.equal(rank.below, list.filter((v) => v.score < value).length);
+    assert.equal(rank.ahead, list.filter((v) => v.score > value).length);
+  }
+  assert.equal(placement([{ score: 3 }, { score: 3 }], 3).below, 0);
+  const db = indexData(seed);
+  const ranks = db.compare({
+    gzip1: { mid: 50.55 },
+    bw64: { mid: 10.2 },
+    copy: { mid: 5.58 },
+    randRead: { mid: 8023 },
+    fio4k: { mid: 8023 },
+    down: { mid: 3.6 },
+  });
+  assert.deepEqual(Object.keys(ranks), ["gzip1", "bw64", "fio4k"]);
+  assert.equal(ranks.fio4k.estimated, true);
+  assert.equal(
+    ranks.fio4k.below,
+    db.list("fio4k").filter((v) => v.score < 8023).length,
+  );
+  assert.deepEqual(
+    db.compare({ randRead: { mid: 8023 }, copy: { mid: 5 } }),
+    {},
+  );
+  assert.equal(
+    ranks.gzip1.below,
+    db.list("gzip1").filter((v) => v.score < 50.55).length,
+  );
+  assert.equal(
+    ranks.bw64.below,
+    db.list("bw64").filter((v) => v.score < 10.2).length,
   );
 });
 test("Daily updates check the signed bot commit, pin the digest, persist, and fail closed", async (t) => {
