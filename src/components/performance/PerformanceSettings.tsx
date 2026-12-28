@@ -2,11 +2,21 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "./api";
-import { groups, lastState, type Result, type Group } from "./metrics";
+import {
+  groups,
+  lastState,
+  type Result,
+  type Group,
+  type Reference,
+} from "./metrics";
 import "./workspace.css";
 
 type Config = {
   enabled: boolean;
+  autoUpdate: boolean;
+  standardCpu: boolean;
+  extended: boolean;
+  geekbench: boolean;
   display: boolean;
   expanded: boolean;
   publish: boolean;
@@ -34,11 +44,12 @@ type Settings = {
     name: string;
     group: string;
     ready: boolean;
+    industry?: boolean;
     publicVisible: boolean;
     phase: "running" | "idle" | "queued";
     last?: Result;
   }[];
-  reference: { source: string; date: string; count: number } | null;
+  reference?: Reference;
 };
 const swap = <T,>(items: T[], key: T) =>
   items.includes(key) ? items.filter((x) => x !== key) : [...items, key];
@@ -97,8 +108,12 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
             " 台，运行中或冷却中的节点自动跳过。队列有效期 10 分钟。",
         );
       } else {
-        await api("performance/reference", "PUT", body);
-        say("已更新 CPU 型号参考");
+        const r = await api<Reference>("performance/reference", "POST", {});
+        say(
+          r.error
+            ? "更新失败，继续使用本地快照 · " + r.error
+            : "已检查最新快照 · " + r.date,
+        );
       }
       await Promise.all([
         client.invalidateQueries({ queryKey: ["performance"] }),
@@ -113,6 +128,10 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
   function toggle(
     k:
       | "enabled"
+      | "autoUpdate"
+      | "standardCpu"
+      | "extended"
+      | "geekbench"
       | "display"
       | "expanded"
       | "publish"
@@ -168,10 +187,53 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
           {toggle("publish", "向访客公开所选公开节点的实测与排名")}
         </div>
         <p>
-          使用网络观测插件的探测器，需 v1.20.0
+          使用网络观测插件的探测器，需 v1.21.0
           或更高版本。默认仅管理员可见，开启公开后访客也能查看近 30
           天历史。此处单独保存。
         </p>
+        <section>
+          <div className="pf-row">
+            <h3>性能参考库 · Spare Cores</h3>
+            {data.reference?.commit && (
+              <button type="button" onClick={() => submit("reference", {})}>
+                立即检查更新
+              </button>
+            )}
+          </div>
+          {data.reference?.commit ? (
+            <>
+              <div className="pf-tools">
+                <b>{data.reference.count} 款 CPU</b>
+                <b>{data.reference.counts.gzip1} 条单核实测</b>
+                <a
+                  href={
+                    "https://github.com/SpareCores/sc-inspector-data/tree/" +
+                    data.reference.commit
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  快照 {data.reference.date} ↗
+                </a>
+              </div>
+              {toggle(
+                "autoUpdate",
+                "启用性能观测后，面板每 24 小时自动检查参考库更新",
+              )}
+              <p>
+                {data.reference.checkedAt
+                  ? "上次检查 " +
+                    new Date(data.reference.checkedAt).toLocaleString()
+                  : "尚未检查更新，已载入本地参考库"}
+                {data.reference.error
+                  ? " · 更新失败，沿用本地快照 · " + data.reference.error
+                  : ""}
+              </p>
+            </>
+          ) : (
+            <p>请更新网络观测插件至 1.31.0 或更高版本以使用行业参考库。</p>
+          )}
+        </section>
         <section>
           <h3>实测项目</h3>
           <div className="pf-tools">
@@ -191,6 +253,25 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
             或可用内存低于 256 MiB 时自动轻量运行，使用单线程和两块 2 MiB
             缓冲区。可用不足 48 MiB 时跳过。
           </p>
+          {data.reference?.commit && (
+            <>
+              {c.modules.includes("cpu") &&
+                toggle(
+                  "standardCpu",
+                  "单核行业实测 · Gzip 1。首次下载并缓存 3.5 MiB 固定文本压缩包，可用内存低于 96 MiB 或首次下载磁盘余量不足 128 MiB 时跳过。",
+                )}
+              {(c.modules.includes("cpu") || c.modules.includes("ram")) &&
+                toggle(
+                  "extended",
+                  "扩展实测 · 使用本机已安装的 stress-ng 0.17.08 / 0.20.01 和 bw_mem。每档 CPU 约 10 秒，轻量模式跳过。",
+                )}
+              {c.modules.includes("cpu") &&
+                toggle(
+                  "geekbench",
+                  "深度实测 · 需本机 Geekbench 6.7.1 Pro 离线版，限 2–4 核、可用内存至少 3 GiB，最多 100 秒。",
+                )}
+            </>
+          )}
           {c.modules.includes("disk") &&
             toggle(
               "diskAccepted",
@@ -362,7 +443,9 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                         : n.phase === "running"
                           ? "检测中"
                           : n.ready
-                            ? "就绪"
+                            ? n.industry === false
+                              ? "基础实测 · 需升级"
+                              : "就绪"
                             : "离线或需升级"}
                     </td>
                     <td>
@@ -401,63 +484,6 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
             </table>
           </div>
         </section>
-        <details>
-          <summary>
-            CPU 型号单核参考 ·{" "}
-            {data.reference
-              ? data.reference.source +
-                " · " +
-                data.reference.date +
-                " · " +
-                data.reference.count +
-                " 个型号"
-              : "未导入"}
-          </summary>
-          <p>
-            导入有使用授权、同一基准的单核成绩
-            JSON。按型号精确匹配，来源、日期及名次随节点一起展示。导入将替换原表，分数越高排名越前。
-          </p>
-          <code>
-            {JSON.stringify({
-              source: "来源名称",
-              date: "2026-01-01",
-              rows: [
-                { model: "型号 A", score: 100 },
-                { model: "型号 B", score: 90 },
-              ],
-            })}
-          </code>
-          <div className="pf-tools">
-            <input
-              type="file"
-              accept=".json"
-              aria-label="导入型号参考"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (!file) return;
-                try {
-                  if (file.size > 900000)
-                    throw new Error("文件请控制在 900 KB 以内");
-                  const input = JSON.parse(await file.text());
-                  if (!Array.isArray(input.rows))
-                    throw new Error("缺少 rows 数组");
-                  await submit("reference", input);
-                } catch (err) {
-                  say(String(err));
-                }
-              }}
-            />
-            {data.reference && (
-              <button
-                type="button"
-                onClick={() => submit("reference", { rows: null })}
-              >
-                清除参考
-              </button>
-            )}
-          </div>
-        </details>
         <div className="pf-tools">
           <button
             type="button"
@@ -481,7 +507,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
           >
             实测全部已选节点
           </button>
-          <Link to="/performance">性能排行榜 →</Link>
+          <Link to="/performance">性能天梯 →</Link>
         </div>
       </fieldset>
       <div role="status">{busy ? "正在处理…" : message}</div>

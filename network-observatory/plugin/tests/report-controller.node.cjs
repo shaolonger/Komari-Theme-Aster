@@ -16,6 +16,7 @@ async function fixture(existingRoot, clients = [A], reportAssetOptions, publicCl
       fs.mkdtempSync(path.join(os.tmpdir(), "aster-report-api-")),
     routes = new Map();
   const c = registerNativeController({
+    referenceFetch:async()=>({ok:false,status:503}),
     reportAssetOptions,
     server: {
       route: (m, p, f) => routes.set(m + " " + p, f),
@@ -1498,7 +1499,7 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     assert.equal(initial.config.enabled,false);
     assert.equal((await f.invoke("GET",perf+"/settings",{},false)).status,403);
     assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).status,400);
-    assert.equal((await f.invoke("PUT",perf+"/reference",{rows:[{model:"abc",score:12},{model:"abc",score:14}],source:"Test",date:"2026-01-01"})).status,400);
+    assert.equal((await f.invoke("POST",perf+"/reference",{},false)).status,403);
     const config={...initial.config,enabled:true,display:true,expanded:true,nodes:[A,B],light:[A],scheduled:true,modules:["cpu","ram","net","disk"]};
     const save=revision=>f.invoke("PUT",perf+"/settings",{revision,config});
     assert.equal((await save(0)).status,400);
@@ -1509,16 +1510,17 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     assert.deepEqual((await f.invoke("GET",v3+"/home-routes")).body.performance,{nodes:[A,B],expanded:true});
     assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).body.queued,1);
     assert.equal((await poll()).body.task,null);
-    const beat=()=>send("/heartbeat",{features:["performance-v1"],tools:[],version:"1.20.0"});
+    const beat=()=>send("/heartbeat",{features:["performance-v1","performance-v2"],tools:[],version:"1.21.0"});
     await beat();
     const task=(await poll()).body.task;
     assert.equal(task.operation,"performance");
     assert.equal(task.options.profile,"light");
+    assert.equal(task.options.standardCpu,true);
     assert.equal((await poll()).body.task,null);
     assert.ok((await beat()).body.activeJobIds.includes(task.id));
     assert.equal((await send("/performance-link",{id:task.id,mode:"down"})).body.payload.length,65536);
     const data={kind:"performance",state:"partial",profile:"light",memory:256,threads:1,arch:"aarch64",cores:1,
-      values:{single:125,multi:125,copy:1.25,steal:0,down:4.6},skipped:["disk:space"]};
+      values:{gzip1:75,single:125,multi:125,copy:1.25,steal:0,down:4.6},skipped:["disk:space"]};
     const body={id:task.id,data};
     assert.equal((await f.invoke("POST",worker+"/result",body,false,false)).status,401);
     assert.equal((await f.invoke("POST",v2+"/workers/node/"+B+"/result",body,false,true)).status,409);
@@ -1528,6 +1530,11 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     const overview=(await f.invoke("GET",perf+"?days=7")).body;
     assert.equal(overview.nodes[A].metrics.steal.mid,0);
     assert.equal(overview.nodes[A].metrics.single.count,1);
+    assert.ok(overview.nodes[A].ranks.gzip1.total>2500);
+    assert.equal(overview.nodes[A].ranks.single,undefined);
+    assert.equal((await f.invoke("GET",v2+"/public/performance/ladder",{},false)).status,404);
+    const history=(await f.invoke("GET",perf+"/"+A+"/history")).body;
+    assert.equal(history.distributions.gzip1.bins.reduce((a,b)=>a+b),overview.nodes[A].ranks.gzip1.total);
     assert.equal((await f.invoke("GET",perf+"/"+A+"/history")).body.series.copy.points[0].v,1.25);
     assert.deepEqual((await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes,{});
     config.publish=true;
@@ -1554,7 +1561,7 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
   }finally{f.close();}
 });
 
-test("performance splits windows in the configured timezone and excludes obsolete cohorts",()=>{
+test("performance splits windows in the configured timezone and excludes obsolete samples",()=>{
   const {summarize,defaults}=require("../src/performance.js");
   const now=Date.parse("2026-01-02T14:00:00Z");
   const row=(hours,value,profile="light")=>({at:now-hours*3600000,profile,cores:2,threads:1,arch:"x86_64",values:{multi:value}});
@@ -1569,19 +1576,21 @@ test("performance daily slots run once and CPU references require an exact model
   const worker=v2+"/workers/node/"+A, perf=v2+"/performance";
   try {
     const s=f.c.read();
-    s.inventory.find(n=>n.uuid===A).cpuModel="Example  2";
-    s.inventory.find(n=>n.uuid===B).cpuModel="Example 2 X";
+    s.inventory.find(n=>n.uuid===A).cpuModel="AMD EPYC 9R14 96-Core Processor";
+    s.inventory.find(n=>n.uuid===B).cpuModel="AMD EPYC 9R14 X";
     const config={...(await f.invoke("GET",perf+"/settings")).body.config,enabled:true,
       publish:true,scheduled:true,nodes:[A,B],times:["10:00","21:00"]};
     assert.equal((await f.invoke("PUT",perf+"/settings",{revision:0,config})).status,200);
-    const input={date:"2026-01-01",source:"Example",rows:[
-      {model:"Example 1",score:100},{model:"Example 2",score:200},{model:"Example 3",score:200}]};
-    assert.equal((await f.invoke("PUT",perf+"/reference",input,false)).status,403);
-    assert.equal((await f.invoke("PUT",perf+"/reference",input)).status,200);
+    const info=(await f.invoke("POST",perf+"/reference")).body;
+    assert.match(info.error,/503/);
+    assert.ok(info.count>40);
     const scores=(await f.invoke("GET",perf)).body.nodes;
-    assert.equal(scores[A].reference.rank,1);
+    assert.ok(scores[A].reference.rank>=1);
+    const list=(await f.invoke("GET",perf+"/ladder?metric=model")).body;
+    assert.equal(list.items[scores[A].reference.rank-1].name,"AMD EPYC 9R14");
+    assert.equal((await f.invoke("GET",perf+"/ladder?metric=bogus")).status,400);
     assert.equal(scores[B].reference,undefined);
-    assert.equal((await f.invoke("GET",perf+"/"+A+"/history")).body.neighbors.length,3);
+    assert.ok((await f.invoke("GET",perf+"/"+A+"/history")).body.neighbors.length>=3);
     assert.equal((await f.invoke("GET",v2+"/public/performance/"+A+"/history",{},false)).body.neighbors,undefined);
     await f.invoke("POST",worker+"/heartbeat",{features:["performance-v1"],version:"1.20.0"},false,true);
     const poll=async()=>(await f.invoke("GET",worker+"/poll",{},false,true)).body.task;

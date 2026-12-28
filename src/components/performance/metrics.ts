@@ -6,11 +6,19 @@ export const groups = {
 } as const;
 export type Group = keyof typeof groups;
 export const measures = {
-  single: ["cpu", "单线程压缩", "MB/s"],
+  gzip1: ["cpu", "单核 Gzip", "MB/s"],
+  div20: ["cpu", "单核 div16 · 0.20.01", "ops/s"],
+  div17: ["cpu", "单核 div16 · 0.17.08", "ops/s"],
+  geek6: ["cpu", "单核 Geekbench 6.7.1", "分"],
+  full20: ["cpu", "多核 div16 · 0.20.01", "ops/s"],
+  full17: ["cpu", "多核 div16 · 0.17.08", "ops/s"],
+  geekMulti: ["cpu", "多核 Geekbench 6.7.1", "分"],
+  single: ["cpu", "单核 zlib", "MB/s"],
   multi: ["cpu", "并发压缩", "MB/s"],
   sustained: ["cpu", "连续三轮", "MB/s"],
   steal: ["cpu", "CPU 被抢占", "%"],
   cpuPressure: ["cpu", "CPU 等待压力", "%"],
+  bw64: ["ram", "64 MiB 读取", "GB/s"],
   copy: ["ram", "内存复制", "GB/s"],
   readMem: ["ram", "顺序扫描", "GB/s"],
   writeMem: ["ram", "顺序填充", "GB/s"],
@@ -38,10 +46,10 @@ export const measures = {
 } as const;
 export type Metric = keyof typeof measures;
 export const keys = Object.keys(measures) as Metric[];
-export const primary: Metric[] = ["multi", "copy", "randRead", "down"];
+export const primary: Metric[] = ["gzip1", "bw64", "randRead", "down"];
 export type Stats = {
   at: number;
-  cohort: string;
+  basis: string;
   mid: number;
   day: number | null;
   peak: number | null;
@@ -49,13 +57,33 @@ export type Stats = {
   dayCount: number;
   peakCount: number;
 };
+export type Rank = { ahead: number; total: number; top: number };
+export type Reference = {
+  date: string;
+  source: string;
+  commit: string;
+  count: number;
+  instances: number;
+  counts: Record<string, number>;
+  checkedAt?: number;
+  error?: string;
+};
+export type Entry = {
+  name: string;
+  model?: string;
+  rank: number;
+  score: number;
+  count?: number;
+};
 export type NodeSummary = {
+  ranks?: Partial<Record<Metric, Rank>>;
   metrics: Partial<Record<Metric, Stats>>;
   profile?: "light" | "standard";
   threads?: number;
-  reference?: { rank: number; total: number; source: string; date: string };
+  reference?: Entry & { total: number; source: string; date: string };
 };
 export type Overview = {
+  reference?: Reference;
   nodes: Record<string, NodeSummary>;
   peakStart: number;
   peakEnd: number;
@@ -73,13 +101,15 @@ export type Result = {
   profile?: string;
 };
 export type History = {
+  commit?: string;
+  distributions?: Partial<Record<Metric, { max: number; bins: number[] }>>;
   neighbors?: {
     model: string;
     rank: number;
     score: number;
     current: boolean;
   }[];
-  series: Partial<Record<Metric, { cohort: string; points: Point[] }>>;
+  series: Partial<Record<Metric, { basis: string; points: Point[] }>>;
   last?: Result;
 };
 export const lower = (m: Metric) =>
@@ -103,80 +133,51 @@ export function channel(d: Overview) {
     ? [d.city, d.carrier, "IPv" + d.family].join(" ")
     : "面板短传";
 }
-export type Sort = "mid" | "peak" | "stability" | "value";
-export function compare(
-  d: Overview,
-  m: Metric,
-  sort: Sort = "mid",
-  prices?: Map<string, number>,
-) {
-  const rows: {
-    id: string;
-    value: number;
-    stats: Stats;
-    rank: number;
-    total: number;
-  }[] = [];
-  for (const [id, node] of Object.entries(d.nodes)) {
-    const stats = node.metrics[m];
-    if (!stats) continue;
-    const price = prices?.get(id),
-      diff = delta(stats);
-    const value =
-      sort === "value"
-        ? price && price > 0 && !lower(m)
-          ? stats.mid / price
-          : null
-        : sort === "stability"
-          ? diff == null || stats.dayCount < 2 || stats.peakCount < 2
-            ? null
-            : Math.abs(diff)
-          : stats[sort];
-    if (value != null) rows.push({ id, value, stats, rank: 0, total: 0 });
-  }
-  const asc = lower(m) || sort === "stability";
-  rows.sort(
-    (a, b) =>
-      a.stats.cohort.localeCompare(b.stats.cohort) ||
-      (asc ? a.value - b.value : b.value - a.value) ||
-      a.id.localeCompare(b.id),
-  );
-  for (let start = 0; start < rows.length; ) {
-    let end = start + 1;
-    while (
-      end < rows.length &&
-      rows[end].stats.cohort === rows[start].stats.cohort
-    )
-      end++;
-    for (let i = start; i < end; i++) {
-      rows[i].total = end - start;
-      rows[i].rank =
-        i > start && rows[i - 1].value === rows[i].value
-          ? rows[i - 1].rank
-          : i - start + 1;
-    }
-    start = end;
-  }
-  return rows;
+export function headline(node: NodeSummary): Metric[] {
+  const first = (list: Metric[]) =>
+    list.find((k) => node.metrics[k]) ?? list[0];
+  return [
+    first(["gzip1", "div20", "div17", "geek6", "single"]),
+    first(["bw64", "copy"]),
+    "randRead",
+    "down",
+  ];
 }
-const ranks = new WeakMap<Overview, Map<Metric, Map<string, string>>>();
-export function position(d: Overview, m: Metric, id: string) {
-  let index = ranks.get(d);
-  if (!index) {
-    index = new Map();
-    ranks.set(d, index);
-  }
-  if (!index.has(m))
-    index.set(
-      m,
-      new Map(
-        compare(d, m).map((r) => [
-          r.id,
-          r.total > 1 ? "第 " + r.rank + " / " + r.total : "待对比",
-        ]),
-      ),
-    );
-  return index.get(m)?.get(id) ?? "—";
+export function percentile(r?: Rank) {
+  return r ? "前 " + r.top + "%" : "—";
+}
+export function rankTone(r?: Rank) {
+  if (!r) return "none";
+  return r.top <= 5
+    ? "best"
+    : r.top <= 15
+      ? "great"
+      : r.top <= 30
+        ? "good"
+        : r.top <= 50
+          ? "mid"
+          : r.top <= 75
+            ? "fair"
+            : "low";
+}
+export const ladderMetrics = [
+  "gzip1",
+  "model",
+  "div20",
+  "div17",
+  "full20",
+  "full17",
+  "geek6",
+  "geekMulti",
+  "bw64",
+  "fio4k",
+] as const;
+export type LadderKey = (typeof ladderMetrics)[number];
+export function ladderKey(metric?: string | null): LadderKey {
+  return (
+    ladderMetrics.find((key) => key === metric) ??
+    (metric === "copy" ? "bw64" : metric === "randRead" ? "fio4k" : "gzip1")
+  );
 }
 export const details = (uuid: string, m: Metric) =>
   "/instance/" + encodeURIComponent(uuid) + "?focus=performance&metric=" + m;
@@ -186,14 +187,24 @@ export function lastState(r?: Result) {
     space: "磁盘余量不足",
     memory: "内存余量不足",
     disabled: "未授权",
-    unavailable: "环境不支持或执行失败",
+    unavailable: "缺少测试工具或执行失败",
+    version: "工具版本或测试条件不匹配",
+    input: "测试文本下载或校验失败",
+    light: "轻量模式跳过",
+    cores: "超过 4 核并发上限",
   };
   return [
     new Date(r.at).toLocaleString(),
     r.state === "ok" ? "完成" : r.state === "partial" ? "部分完成" : "失败",
     ...r.skipped.map((v) => {
       const [m, reason] = v.split(":");
-      return groups[m as Group] + " · " + reasons[reason];
+      const extra: Record<string, string> = {
+        gzip: "Gzip",
+        geek: "Geekbench",
+        stress: "stress-ng",
+        bw: "bw_mem",
+      };
+      return (groups[m as Group] || extra[m] || m) + " · " + reasons[reason];
     }),
   ].join(" · ");
 }

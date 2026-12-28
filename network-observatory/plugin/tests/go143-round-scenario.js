@@ -17,6 +17,10 @@ async function runRoundScenario() {
     if(res.status!==200)throw new Error("Performance route failed "+key);
     return res.body;
   }
+  const db=require("./src/spare-cores.js");
+  const snapshot=db.check(require("./src/spare-cores.json"));
+  const index=db.indexData(snapshot);
+  if (!index.model("AMD EPYC 9R14")||index.compare({gzip1:{mid:93}}).gzip1.total<2500)throw new Error("Spare Cores index failed");
   request("PUT /performance/settings",{revision:0,config:{...perf.defaults,enabled:true,nodes:[node],modules:["net"],linkAccepted:true}});
   request("POST /performance/run",{nodes:[node]});
   const task=measurements.claim(state,worker);

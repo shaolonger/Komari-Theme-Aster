@@ -17,8 +17,9 @@ import {
   fmt,
   groups,
   measures,
-  position,
-  primary,
+  headline,
+  percentile,
+  rankTone,
 } from "./metrics";
 import "./card.css";
 
@@ -35,6 +36,7 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
       </small>
     );
   const ref = node.reference;
+  const primary = headline(node);
   const drop = primary
     .map((m) => ({ m, d: delta(node.metrics[m]) }))
     .filter((v) => v.d != null && v.d < 0)
@@ -50,7 +52,7 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
             aria-pressed={!peak}
             onClick={() => showPeak(false)}
           >
-            同组排名
+            行业参考
           </button>
           <button
             type="button"
@@ -82,23 +84,44 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
             >
               <b>
                 <Icon aria-hidden />
-                {groups[group]}
+                {i === 0 ? "CPU 单核" : groups[group]}
               </b>
               <strong>{fmt(s?.mid)}</strong>
               <small>
-                {m === "down" && data.network === "panel"
-                  ? "短传"
+                {m === "down"
+                  ? data.network === "panel"
+                    ? "短传"
+                    : "下行"
                   : m === "randRead"
                     ? "4K 读"
-                    : m === "multi"
-                      ? node.threads
-                        ? node.threads + "T"
-                        : "压缩"
-                      : "复制"}{" "}
+                    : m === "gzip1"
+                      ? "Gzip"
+                      : m === "single"
+                        ? "zlib"
+                        : m === "geek6"
+                          ? "GB6"
+                          : i === 0
+                            ? "div16"
+                            : m === "bw64"
+                              ? "读取"
+                              : "复制"}{" "}
                 {measures[m][2]}
               </small>
-              <span>
-                {!s ? "待实测" : peak ? change(s) : position(data, m, uuid)}
+              <span
+                data-tone={!peak ? rankTone(node.ranks?.[m]) : "none"}
+                title={
+                  node.ranks?.[m]
+                    ? "Spare Cores · " + node.ranks[m]?.total + " 条公开实测"
+                    : undefined
+                }
+              >
+                {!s
+                  ? "待实测"
+                  : peak
+                    ? change(s)
+                    : node.ranks?.[m]
+                      ? percentile(node.ranks[m])
+                      : "仅实测"}
               </span>
             </Link>
           );
@@ -107,16 +130,16 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
       {model && (
         <Link
           className="pf-model"
-          to={details(uuid, "single")}
+          to={
+            ref
+              ? "/performance?metric=model&node=" + uuid
+              : details(uuid, primary[0])
+          }
           title={ref ? ref.source + " · " + ref.date : model}
         >
           <span>{model}</span>
           <b>
-            {ref
-              ? "型号单核 #" + ref.rank + "/" + ref.total
-              : "单线程 " +
-                fmt(node.metrics.single?.mid) +
-                (node.metrics.single ? " MB/s" : "")}
+            {ref ? "型号单核 #" + ref.rank + "/" + ref.total : "型号未收录"}
           </b>
         </Link>
       )}
@@ -128,10 +151,10 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
               groups[measures[drop.m][0]] +
               " " +
               change(node.metrics[drop.m])
-            : "全时段中位数"}
+            : "7 天中位数"}
         </span>
-        <Link to="/performance">
-          性能排行
+        <Link to={"/performance?node=" + uuid}>
+          性能天梯
           <ArrowUpRight aria-hidden />
         </Link>
       </footer>

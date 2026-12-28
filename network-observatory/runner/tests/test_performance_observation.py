@@ -51,3 +51,49 @@ class PerformanceObservation(unittest.TestCase):
             agent.performance_link({}, "lease", values)
         self.assertEqual(calls, ["rtt", "rtt", "rtt", "down", "up"])
         self.assertEqual(set(values), {"down", "up", "rtt", "jitter"})
+
+    def test_light_standard_and_memory_floor(self):
+        for free in [95, 100]:
+            with patch.object(native,"performance_capacity",return_value=(256,free,1)), \
+                 patch.object(native,"_gzip_rate",return_value=69.5) as gzip_rate, \
+                 patch.object(native,"_score_cpu") as stress, patch.object(native,"_geekbench") as geek:
+                result=native.performance({"profile":"standard","standardCpu":True,"extended":True,
+                                           "geekbench":True,"modules":["cpu"]},".",None)
+                self.assertEqual(gzip_rate.called,free>=96)
+                self.assertEqual("gzip1" in result["values"],free>=96)
+                self.assertEqual("gzip:memory" in result["skipped"],free<96)
+                self.assertIn("stress:light", result["skipped"])
+                self.assertIn("geek:light", result["skipped"])
+                stress.assert_not_called()
+                geek.assert_not_called()
+
+    def test_bad_input_and_space_guard(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(native,"execute",return_value=(0,"","")) as call:
+            with patch.object(native.shutil,"disk_usage",return_value=Mock(free=64*native._MIB)):
+                with self.assertRaises(BufferError):
+                    native._load_corpus(d)
+                call.assert_not_called()
+            with patch.object(native.shutil,"disk_usage",return_value=Mock(free=256*native._MIB)):
+                with self.assertRaisesRegex(ValueError,"input"):
+                    native._load_corpus(d)
+                self.assertEqual(call.call_args.args[0][-1],native._CORPUS_URL)
+                self.assertFalse((Path(d)/"dickens-v1.zip").exists())
+
+    def test_extended_benchmarks_use_real_time_and_matching_versions(self):
+        values={}
+        report="stress-ng: metrc: [1234] cpu   13500  10.00 9.50 0.00 1350.0 1421.05"
+        with patch.object(native,"execute",side_effect=[(0,"stress-ng, version 0.20.01",""),(0,report,""),(0,"",report)]) as run:
+            native._score_cpu(values,2,2)
+            self.assertEqual(values,{"div20":1350.0,"full20":1350.0})
+            self.assertIn("div16",run.call_args.args[0])
+        with patch.object(native,"execute",return_value=(0,"stress-ng, version 0.16.01","")) as run:
+            with self.assertRaises(ValueError):
+                native._score_cpu({},2,2)
+            self.assertEqual(run.call_count,1)
+        with patch.object(native,"execute",return_value=(0,"","64.00 12500.00")):
+            native._bw64(values,2)
+            self.assertEqual(values["bw64"],12.5)
+        with patch.object(native,"execute",side_effect=[(0,"Geekbench 6.7.1 Pro",""),(0,"Single-Core Score 2019\nMulti-Core Score 2518","")]) as run:
+            native._geekbench(values)
+            self.assertIn("--no-upload",run.call_args.args[0])
+            self.assertEqual(values["geek6"],2019)

@@ -23,7 +23,7 @@ export async function api<T>(
   if (!r.ok || !json)
     throw new Error(
       json?.error ||
-        "性能观测不可用，请确认已安装网络观测插件 v1.30.0 或更高版本",
+        "性能观测不可用，请确认已安装网络观测插件 v1.31.0 或更高版本",
     );
   return json;
 }

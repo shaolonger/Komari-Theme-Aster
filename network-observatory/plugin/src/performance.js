@@ -6,10 +6,32 @@ const fs = require("fs"),
 const { UUID } = require("./model.js");
 const { jsonState } = require("./json-state.js");
 const M = require("./native-model.js");
+const { createReference } = require("./spare-cores.js");
 const DAY = 86400000;
 const modules = {
-  cpu: ["single", "multi", "sustained", "steal", "cpuPressure"],
-  ram: ["copy", "readMem", "writeMem", "access", "memoryPressure", "swapPages"],
+  cpu: [
+    "gzip1",
+    "div17",
+    "div20",
+    "full17",
+    "full20",
+    "geek6",
+    "geekMulti",
+    "single",
+    "multi",
+    "sustained",
+    "steal",
+    "cpuPressure",
+  ],
+  ram: [
+    "bw64",
+    "copy",
+    "readMem",
+    "writeMem",
+    "access",
+    "memoryPressure",
+    "swapPages",
+  ],
   disk: [
     "randRead",
     "randWrite",
@@ -25,6 +47,10 @@ const modules = {
 };
 const defaults = {
   enabled: false,
+  autoUpdate: true,
+  standardCpu: true,
+  extended: false,
+  geekbench: false,
   display: false,
   expanded: false,
   publish: false,
@@ -44,7 +70,12 @@ const defaults = {
   peakEnd: 24,
 };
 function config(input, inventory) {
-  const c = {};
+  const c = {
+    autoUpdate: input.autoUpdate !== false,
+    standardCpu: input.standardCpu !== false,
+    extended: input.extended === true,
+    geekbench: input.geekbench === true,
+  };
   for (const key of [
     "enabled",
     "display",
@@ -152,6 +183,15 @@ function validateSample(data, lease) {
         throw new Error("性能指标无效");
       values[key] = v;
     }
+    if (
+      (values.div17 && values.div20) ||
+      (values.full17 && values.full20) ||
+      ((values.full17 || values.full20) &&
+        (data.threads !== data.cores ||
+          data.cores < 2 ||
+          data.profile === "light"))
+    )
+      throw new Error("基准版本或并发条件无效");
     if (!Object.keys(values).length) throw new Error("性能结果为空");
   }
   const skipped = Array.isArray(data.skipped)
@@ -159,9 +199,11 @@ function validateSample(data, lease) {
         .filter(
           (v) =>
             typeof v === "string" &&
-            /^(cpu|ram|disk|net):(space|disabled|memory|unavailable)$/.test(v),
+            /^(cpu|ram|disk|net|gzip|stress|geek|bw):(space|disabled|memory|unavailable|version|input|light|cores)$/.test(
+              v,
+            ),
         )
-        .slice(0, 4)
+        .slice(0, 8)
     : [];
   return {
     at: lease.at,
@@ -208,7 +250,7 @@ function summarize(rows, c, now, days) {
             : row.channel))
       )
         continue;
-      const cohort =
+      const basis =
         mod === "net"
           ? row.channel
             ? row.channel + "/" + row.basis
@@ -222,9 +264,9 @@ function summarize(rows, c, now, days) {
                   ? Math.max(1, Math.round(row.memory / 256)) + "x256M"
                   : "direct-qd1",
             ].join("/");
-      const item = (series[k] ||= { cohort, points: [] });
+      const item = (series[k] ||= { basis, points: [] });
       // Newest first. Don't pool across upgrades, profiles or endpoints.
-      if (item.cohort === cohort)
+      if (item.basis === basis)
         item.points.push({
           at: row.at,
           day: local.toISOString().slice(0, 10),
@@ -233,13 +275,13 @@ function summarize(rows, c, now, days) {
         });
     }
   }
-  for (const [k, { cohort, points }] of Object.entries(series)) {
+  for (const [k, { basis, points }] of Object.entries(series)) {
     const values = points.map((p) => p.v);
     const slots = [false, true].map((peak) =>
       points.filter((p) => p.peak === peak).map((p) => p.v),
     );
     summary[k] = {
-      cohort,
+      basis,
       at: points[0].at,
       mid: median(values),
       day: median(slots[0]),
@@ -313,6 +355,15 @@ function createPerformance(ctx, { route, auth, save }) {
       } else if ([4, 8].includes(r.streams))
         values[name + r.streams] = r.bitsPerSecond / 1e6;
     }
+    if (
+      (values.div17 && values.div20) ||
+      (values.full17 && values.full20) ||
+      ((values.full17 || values.full20) &&
+        (data.threads !== data.cores ||
+          data.cores < 2 ||
+          data.profile === "light"))
+    )
+      throw new Error("基准版本或并发条件无效");
     if (!Object.keys(values).length) return;
     const basis = crypto
       .createHash("sha256")
@@ -351,63 +402,29 @@ function createPerformance(ctx, { route, auth, save }) {
     const nodes = scope(s, admin);
     if (nodes.length) return { nodes, expanded: s.perf.config.expanded };
   }
-  // Independent, admin-supplied single-thread reference. Only expose a matched
-  // rank, never the source table. Do not guess virtual or similar SKU names.
-  const reference = jsonState(
-    path.join(directory, "reference.json"),
-    ctx.isMissingFile,
-    () => null,
+  const reference = createReference(directory, ctx);
+  function refresh(s) {
+    if (s.perf?.config.enabled && s.perf.config.autoUpdate !== false)
+      void reference
+        .sync()
+        .catch((e) =>
+          console.error("Aster reference:", String(e.message || e)),
+        );
+  }
+  // Network I/O must finish before entering the native queue lock.
+  route(
+    "POST",
+    "/performance/reference",
+    true,
+    (_req, res) => ctx.respond(res, 200, reference.info()),
+    () => reference.sync(true),
   );
-  const normalize = (name) => name.trim().toLowerCase().replace(/\s+/g, " ");
-  route("PUT", "/performance/reference", true, (req, res) => {
-    const { source, date, rows } = ctx.readBody(req);
-    if (rows === null) {
-      reference.write(null);
-      return ctx.respond(res, 200, {});
-    }
-    if (
-      typeof source !== "string" ||
-      !source.trim() ||
-      source.length > 80 ||
-      !/^20\d\d-\d\d-\d\d$/.test(date) ||
-      !Array.isArray(rows) ||
-      rows.length < 2 ||
-      rows.length > 10000
-    )
-      throw new Error("请填写来源、日期及 2 至 10000 个型号");
-    const seen = new Set(),
-      scores = [];
-    for (const row of rows) {
-      const model = typeof row.model === "string" && normalize(row.model);
-      if (
-        !model ||
-        model.length > 200 ||
-        seen.has(model) ||
-        !Number.isFinite(row.score) ||
-        row.score <= 0
-      )
-        throw new Error("型号重复或分数无效");
-      seen.add(model);
-      scores.push({ model, score: row.score });
-    }
-    scores.sort((a, b) => b.score - a.score);
-    let rank = 1;
-    const ranks = scores.map((r, i) => {
-      if (i && r.score !== scores[i - 1].score) rank = i + 1;
-      return [r.model, rank];
-    });
-    reference.write({ source, date, ranks, scores });
-    ctx.respond(res, 200, { source, date, count: ranks.length });
-  });
   function settings(s) {
-    const ref = reference.read();
     return {
       zones: M.TIMEZONES,
-      reference: ref
-        ? { source: ref.source, date: ref.date, count: ref.ranks.length }
-        : null,
+      reference: reference.info(),
       revision: s.perf?.revision || 0,
-      config: s.perf?.config || defaults,
+      config: { ...defaults, ...s.perf?.config },
       nodes: s.inventory.map((n) => {
         const worker = s.workers["node:" + n.uuid],
           task = s.perf?.tasks[n.uuid];
@@ -416,6 +433,7 @@ function createPerformance(ctx, { route, auth, save }) {
           name: n.name,
           group: n.group,
           publicVisible: n.publicVisible === true,
+          industry: worker?.features?.includes("performance-v2") === true,
           ready:
             !!worker &&
             Date.now() - worker.seenAt < 90000 &&
@@ -517,7 +535,7 @@ function createPerformance(ctx, { route, auth, save }) {
     t.lease = {
       id: crypto.randomUUID(),
       at: now,
-      until: now + 180000,
+      until: now + (c.geekbench ? 360000 : 180000),
       modules,
     };
     save(s);
@@ -527,6 +545,13 @@ function createPerformance(ctx, { route, auth, save }) {
       options: {
         modules,
         profile: c.light.includes(w.id) ? "light" : "standard",
+        ...(s.workers[w.key]?.features?.includes("performance-v2")
+          ? {
+              standardCpu: c.standardCpu !== false,
+              extended: c.extended === true,
+              geekbench: c.geekbench === true,
+            }
+          : {}),
         linkAccepted: c.linkAccepted,
         diskAccepted: c.diskAccepted,
       },
@@ -585,17 +610,26 @@ function createPerformance(ctx, { route, auth, save }) {
   }
   for (const admin of [true, false]) {
     const base = admin ? "/performance" : "/public/performance";
+    route("GET", base + "/ladder", admin, (req, res, s) => {
+      if (!scope(s, admin).length)
+        return ctx.respond(res, 404, {
+          error: "尚未启用性能观测或没有公开节点",
+        });
+      const key = /[?&]metric=(\w+)(?:&|$)/.exec(req.url)?.[1] || "gzip1";
+      const ref = reference.current(),
+        items = ref.list(key);
+      if (!items) throw new Error("未知基准");
+      ctx.respond(res, 200, { ...ref.stats(), metric: key, items });
+    });
     route("GET", base, admin, (req, res, s) => {
       const c = s.perf?.config || defaults,
         days = /[?&]days=30(?:&|$)/.test(req.url) ? 30 : 7;
       const now = Date.now(),
         nodes = {};
-      const ref = reference.read(),
-        ranks = new Map(ref?.ranks || []);
-      const models = new Map(
-        s.inventory.map((n) => [n.uuid, normalize(n.cpuModel || "")]),
-      );
-      for (const id of scope(s, admin)) {
+      const ids = scope(s, admin);
+      const ref = ids.length ? reference.current() : null;
+      const models = new Map(s.inventory.map((n) => [n.uuid, n.cpuModel]));
+      for (const id of ids) {
         let entry = cache.get(id);
         if (!entry || entry.days !== days || now - entry.at >= 60000) {
           const rows = file(id).read();
@@ -609,25 +643,19 @@ function createPerformance(ctx, { route, auth, save }) {
           };
           cache.set(id, entry);
         }
-        const model = models.get(id);
-        const rank = /^(qemu|virtual|common kvm|kvm |unknown|generic)/i.test(
-          model,
-        )
-          ? undefined
-          : ranks.get(model);
         nodes[id] = {
           metrics: entry.summary,
           profile: entry.profile,
           threads: entry.threads,
-          reference: rank
-            ? { rank, total: ranks.size, source: ref.source, date: ref.date }
-            : undefined,
+          reference: ref.model(models.get(id)),
+          ranks: ref.compare(entry.summary),
         };
       }
       const { timezone, peakStart, peakEnd, network, city, carrier, family } =
         c;
       ctx.respond(res, 200, {
         nodes,
+        reference: ref?.stats(),
         timezone,
         peakStart,
         peakEnd,
@@ -643,29 +671,25 @@ function createPerformance(ctx, { route, auth, save }) {
         return ctx.respond(res, 404, { error: "未启用性能观测或未公开此节点" });
       const rows = file(id).read();
       const { series } = summarize(rows, s.perf.config, Date.now(), 30);
-      const ref = admin ? reference.read() : null,
-        model = normalize(
-          s.inventory.find((n) => n.uuid === id)?.cpuModel || "",
-        );
-      const index = ref?.scores?.findIndex((r) => r.model === model) ?? -1;
-      const neighbors =
-        index < 0
-          ? undefined
-          : ref.scores
-              .slice(Math.max(0, index - 2), index + 3)
-              .map((row, i) => ({
-                ...row,
-                rank: ref.ranks[Math.max(0, index - 2) + i][1],
-                current: row.model === model,
-              }));
+      const ref = reference.current();
+      const neighbors = admin
+        ? ref.neighbors(s.inventory.find((n) => n.uuid === id)?.cpuModel)
+        : undefined;
+      const distributions = {};
+      for (const k of Object.keys(series)) {
+        const dist = ref.distribution(k);
+        if (dist) distributions[k] = dist;
+      }
       ctx.respond(res, 200, {
         series,
+        distributions,
+        commit: ref.data.commit,
         neighbors,
         last: admin ? s.perf.tasks[id]?.last : undefined,
       });
     });
   }
-  return { claim, active, complete, observe, home };
+  return { claim, active, complete, observe, home, refresh };
 }
 module.exports = {
   createPerformance,

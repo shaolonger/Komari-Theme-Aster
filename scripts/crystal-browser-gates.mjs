@@ -657,7 +657,10 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
       failGate(await cdp.value(`[...document.querySelectorAll('.perf-card,.perf-tiles a')].every(el=>el.scrollWidth<=el.clientWidth+1)`),"Performance tile overflow "+name+" "+w);
     }
   }
+  failGate(await cdp.value(`document.querySelector('${card} .perf-tiles a').textContent.includes("单核")&&document.querySelector('${card} .perf-tiles a').textContent.includes("前 12%")&&!document.querySelector('.perf-card').textContent.includes("同组")`),"Single-core ranking is not primary");
+  failGate(await cdp.value("!performance.getEntriesByType('resource').some(x=>x.name.includes('/ladder')||x.name.includes('spare-cores'))"),"Home requested an external data table");
   await click(card+" .perf-tiles a");
+  await waitFor(".pf-bars");
   await waitFor(".pf-plot");
   if(process.env.BROWSER_PERF_PREVIEW){
     const shot=await cdp.call("Page.captureScreenshot",{format:"png"});
@@ -665,8 +668,10 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   }
   await click(".pf .pf-tools a");
   await waitFor(".pf-board .pf-score");
+  failGate(await cdp.value("document.querySelector('.pf-board h1').textContent==='性能天梯'&&document.querySelector('.pf-board').textContent.includes('aws/c7i.large')"),"External ladder missing");
   await cdp.call("Page.navigate",{url:origin+"/?view=theme-manage&section=performance"});
   await waitFor(".pf-settings input[type=time]");
+  failGate(await cdp.value("document.querySelector('.pf-settings').textContent.includes('Spare Cores')&&!document.querySelector('.pf-settings input[type=file]')"),"Automatic reference missing");
   failGate(await cdp.value("document.querySelector('.pf-settings input[type=time]').offsetWidth>0"),"Performance section is hidden");
   return { crystal: "light and dark palettes, fixed card width, per-node Ping bindings, city-independent routes, round meters and unified IP capability", layouts };
 }

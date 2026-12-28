@@ -530,11 +530,13 @@ const server = createServer(async (request, response) => {
   }
   if(fixture.perf && url.pathname.startsWith("/api/aster-network-observatory/v2/")){
     const now=Date.now();
-    const stats={cohort:"aarch64/light/1c-1t",at:now,day:150,peak:100,mid:125,count:2,dayCount:1,peakCount:1};
-    const metrics={single:stats,multi:stats,copy:{...stats,mid:38.9},randRead:{...stats,mid:23142},down:{...stats,mid:18.34}};
-    if(url.pathname.endsWith("/history"))return sendJson(response,{series:Object.fromEntries(Object.keys(metrics).map(m=>[m,{cohort:stats.cohort,points:[{v:100,at:now,day:"2026-01-02",peak:true},{v:150,at:now-36000000,day:"2026-01-01",peak:false}]}]))});
-    if(url.pathname.endsWith("/settings"))return sendJson(response,{revision:1,config:{nodes:["node-0"],light:[],modules:["cpu","ram"],enabled:true,scheduled:true,display:true,times:["10:00","21:00"],timezone:"Asia/Shanghai",peakStart:19,peakEnd:24},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"sample",ready:true}]});
-    return sendJson(response,{nodes:{"node-0":{profile:"light",threads:1,metrics},"node-1":{metrics}},peakStart:19,peakEnd:24,timezone:"Asia/Shanghai",network:"panel"});
+    const stats={basis:"aarch64/light/1c-1t",at:now,day:150,peak:100,mid:125,count:2,dayCount:1,peakCount:1};
+    const reference={commit:"a".repeat(40),count:104,date:"2026-12-17",source:"Spare Cores",counts:{gzip1:4040}};
+    if(url.pathname.endsWith("/ladder"))return sendJson(response,{...reference,metric:url.searchParams.get("metric"),items:[{name:"aws/c7a.xlarge",model:"AMD EPYC 9R14",rank:1,score:152},{name:"aws/c7i.large",model:"Intel Xeon Platinum 8488C",rank:2,score:93}]});
+    const metrics={gzip1:stats,single:stats,multi:stats,copy:{...stats,mid:38.9},randRead:{...stats,mid:23142},down:{...stats,mid:18.34}};
+    if(url.pathname.endsWith("/history"))return sendJson(response,{commit:reference.commit,distributions:{gzip1:{max:160,bins:[2,5,9,7,4,2,1]}},series:Object.fromEntries(Object.keys(metrics).map(m=>[m,{basis:stats.basis,points:[{v:100,at:now,day:"2026-01-02",peak:true},{v:150,at:now-36000000,day:"2026-01-01",peak:false}]}]))});
+    if(url.pathname.endsWith("/settings"))return sendJson(response,{reference,revision:1,config:{autoUpdate:true,standardCpu:true,nodes:["node-0"],light:[],modules:["cpu","ram"],enabled:true,scheduled:true,display:true,times:["10:00","21:00"],timezone:"Asia/Shanghai",peakStart:19,peakEnd:24},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"sample",ready:true}]});
+    return sendJson(response,{reference,nodes:{"node-0":{reference:{name:"AMD EPYC 9R14",source:"Spare Cores",date:reference.date,rank:16,total:104},ranks:{gzip1:{ahead:451,total:4040,top:12}},profile:"light",threads:1,metrics},"node-1":{metrics}},peakStart:19,peakEnd:24,timezone:"Asia/Shanghai",network:"panel"});
   }
   if (fixture.ui && url.pathname === "/api/admin/client/list") return sendJson(response, nodeList(fixture.nodes).map(node => fixture.docs ? node : ({ ...node, capability_ping: false })));
   if (fixture.ui && url.pathname === "/api/admin/ping") return sendJson(response, fixturePingTaskNames(fixture).map((name, index) => ({ id: index + 1, name, type: "icmp", interval: 60, clients: nodeList(fixture.nodes).map((node) => node.uuid) })));

@@ -34,7 +34,7 @@ CONFIG_PATH = Path("/etc/aster-network-observatory/agent.json")
 SERVICE_NAME = "aster-network-observatory-agent.service"
 SERVICE_DIR = Path("/usr/local/libexec/aster-network-observatory")
 INIT_DIR = Path("/etc/init.d")
-RUNNER_VERSION = "1.20.0"
+RUNNER_VERSION = "1.21.0"
 RUN_INSTANCE = uuid.uuid4().hex
 POLL_SECONDS = 15
 REQUEST_TIMEOUT = 25
@@ -259,7 +259,7 @@ def heartbeat(config, stop):
             active = native.active_tasks() + [t["id"] for t in (helper_tasks or [])]
             observations = {}
             if config.get("role", "node") == "node":
-                features.append("performance-v1")
+                features.extend(("performance-v1", "performance-v2"))
                 missing = native.missing_diagnostic_tools()
                 observations["missingDiagnosticTools"] = missing
                 if not missing:

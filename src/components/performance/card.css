@@ -118,3 +118,48 @@
 [data-appearance="dark"] [data-perf="net"] {
   --hue: #55e4be;
 }
+.perf-card .perf-tiles [data-tone] {
+  color: var(--rank-ink, var(--hue));
+  background: color-mix(in srgb, var(--rank-ink, var(--hue)) 11%, transparent);
+}
+.perf-card [data-tone="best"] {
+  --rank-ink: #08652d;
+}
+.perf-card [data-tone="great"] {
+  --rank-ink: #08783c;
+}
+.perf-card [data-tone="good"] {
+  --rank-ink: var(--crystal-blue);
+}
+.perf-card [data-tone="mid"] {
+  --rank-ink: #7844bd;
+}
+.perf-card [data-tone="fair"] {
+  --rank-ink: #a95008;
+}
+.perf-card [data-tone="low"] {
+  --rank-ink: #c93040;
+}
+[data-appearance="dark"] .perf-card [data-tone="best"] {
+  --rank-ink: #71ff92;
+}
+[data-appearance="dark"] .perf-card [data-tone="great"] {
+  --rank-ink: #72e3ae;
+}
+[data-appearance="dark"] .perf-card [data-tone="mid"] {
+  --rank-ink: #d2aaff;
+}
+[data-appearance="dark"] .perf-card [data-tone="fair"] {
+  --rank-ink: #ffbf70;
+}
+[data-appearance="dark"] .perf-card [data-tone="low"] {
+  --rank-ink: #ff909a;
+}
+.perf-tiles a {
+  min-width: 0;
+}
+.perf-tiles :is(strong, small) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

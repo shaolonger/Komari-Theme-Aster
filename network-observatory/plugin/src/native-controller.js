@@ -506,7 +506,7 @@ function registerNativeController(ctx) {
                   "full-mtr",
                   "speed-intervals",
                   "http-speed", "public-speed", "tcp-quality", "tcpquality-full", "nodequality-full",
-                  ...(role === "node" ? [...DIAGNOSTICS, "performance-v1", "browser-check", "browser-ready", "stance-ip"] : []),
+                  ...(role === "node" ? [...DIAGNOSTICS, "performance-v1", "performance-v2", "browser-check", "browser-ready", "stance-ip"] : []),
                 ].includes(f),
               )
             : [],

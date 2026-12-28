@@ -13,7 +13,9 @@ import {
   lastState,
   lower,
   measures,
-  position,
+  headline,
+  percentile,
+  ladderKey,
   primary,
   type Metric,
   type Point,
@@ -160,14 +162,25 @@ export default function PerformanceDetail({
         </section>
       </div>
     );
-  const active = selected ?? keys.find((m) => node.metrics[m]) ?? "multi",
+  const active =
+      selected ??
+      headline(node).find((m) => node.metrics[m]) ??
+      keys.find((m) => node.metrics[m]) ??
+      "gzip1",
     stats = node.metrics[active],
     ref = node.reference;
   const series = history.data?.series[active];
   const points =
-    series?.cohort === stats?.cohort
+    series?.basis === stats?.basis
       ? (series?.points.slice(0, stats?.count).reverse() ?? [])
       : [];
+  const rank = node.ranks?.[active];
+  const distribution =
+    history.data?.commit === data.reference?.commit
+      ? history.data?.distributions?.[active]
+      : undefined;
+  const cpu = headline(node)[0],
+    cpuStat = node.metrics[cpu];
   async function run() {
     setBusy(true);
     try {
@@ -216,40 +229,97 @@ export default function PerformanceDetail({
           <Link
             to={
               "/performance?metric=" +
-              active +
+              ladderKey(active) +
               "&node=" +
               uuid +
               "&days=" +
               days
             }
           >
-            性能排行 ↗
+            性能天梯 ↗
           </Link>
         </div>
       </div>
       {notice && <p role="status">{notice}</p>}
-      <div className="pf-row">
-        <span>
-          {model || "CPU 型号未公开"} ·{" "}
-          {node.threads
-            ? (node.profile === "light" ? "轻量" : "标准") +
-              " · " +
-              node.threads +
-              " 线程"
-            : "暂无本机样本"}
-        </span>
-        <small>
-          {ref
-            ? ref.source +
-              " · " +
-              ref.date +
-              " · CPU 型号单核第 " +
-              ref.rank +
-              " / " +
-              ref.total
-            : "暂无匹配的 CPU 型号参考"}
-        </small>
-      </div>
+      <section className="pf-overview">
+        <div className="pf-row">
+          <h3>{model || "CPU 型号未公开"}</h3>
+          <small>
+            {node.profile === "light" ? "轻量 · " : ""}
+            {data.reference?.date
+              ? "Spare Cores · " + data.reference.date
+              : "本机实测"}
+          </small>
+        </div>
+        <div className="pf-kpis">
+          <button onClick={() => select(cpu)} aria-pressed={active === cpu}>
+            <small>
+              {measures[cpu][1]} · {days} 天中位数
+            </small>
+            <b>
+              {fmt(cpuStat?.mid)} <small>{measures[cpu][2]}</small>
+            </b>
+          </button>
+          <Link
+            to={
+              "/performance?metric=" +
+              ladderKey(cpu) +
+              "&node=" +
+              uuid +
+              "&days=" +
+              days
+            }
+          >
+            <small>单核实测 · 云实例</small>
+            <b>
+              {node.ranks?.[cpu] ? percentile(node.ranks[cpu]) : "暂无可比基准"}
+            </b>
+          </Link>
+          <Link to={"/performance?metric=model&node=" + uuid}>
+            <small>型号单核 · Gzip</small>
+            <b>{ref ? "#" + ref.rank + " / " + ref.total : "型号未收录"}</b>
+          </Link>
+        </div>
+        {stats && rank && distribution && (
+          <div className="pf-distribution">
+            <div className="pf-row">
+              <b>
+                {measures[active][1]} · {percentile(rank)}
+              </b>
+              <small>
+                收录 {rank.total} 条实测，{rank.ahead} 条高于本机
+              </small>
+            </div>
+            <div className="pf-bars" aria-label="公开样本性能分布">
+              {distribution.bins.map((count, i) => (
+                <i
+                  key={i}
+                  title={count + " 条"}
+                  style={{
+                    height:
+                      (100 * count) / Math.max(...distribution.bins) + "%",
+                  }}
+                />
+              ))}
+              <span
+                title={"本机 " + fmt(stats.mid)}
+                style={{
+                  left: 100 * Math.min(1, stats.mid / distribution.max) + "%",
+                }}
+              />
+            </div>
+            <div className="pf-row">
+              <small>0</small>
+              <b>
+                本机 {fmt(stats.mid)} {measures[active][2]}
+              </b>
+              <small>
+                {fmt(distribution.max)} {measures[active][2]}
+              </small>
+            </div>
+          </div>
+        )}
+      </section>
       {ref && history.data?.neighbors && (
         <details>
           <summary>查看相邻 CPU 型号 · {ref.source}</summary>
@@ -259,7 +329,7 @@ export default function PerformanceDetail({
                 <tr>
                   <th>型号排名</th>
                   <th>型号</th>
-                  <th>单核分数</th>
+                  <th>单核 Gzip · MB/s</th>
                 </tr>
               </thead>
               <tbody>
@@ -292,7 +362,7 @@ export default function PerformanceDetail({
                   <th>平峰</th>
                   <th>高峰</th>
                   <th>变化</th>
-                  <th>同组排名</th>
+                  <th>行业参考</th>
                 </tr>
               </thead>
               {primary.map((m) => {
@@ -305,7 +375,7 @@ export default function PerformanceDetail({
                         {g === "net"
                           ? channel(data)
                           : g === "cpu"
-                            ? "zlib 级别 6"
+                            ? "单核优先"
                             : g === "ram"
                               ? "内存缓冲区"
                               : "直读写 QD1"}
@@ -337,7 +407,7 @@ export default function PerformanceDetail({
                             <td>{fmt(s?.day)}</td>
                             <td>{fmt(s?.peak)}</td>
                             <td>{change(s)}</td>
-                            <td>{position(data, k, uuid)}</td>
+                            <td>{percentile(node.ranks?.[k])}</td>
                           </tr>
                         );
                       })}
@@ -368,7 +438,9 @@ export default function PerformanceDetail({
             平峰 {stats?.dayCount ?? 0} 次 · 高峰 {stats?.peakCount ?? 0}{" "}
             次。变化为高峰相对平峰的中位数变化，基准为零时留空。
           </p>
-          {stats && <small>对比组 · {stats.cohort}</small>}
+          {stats && !rank && (
+            <small>此项仅展示本机实测，没有同口径的行业排名。</small>
+          )}
           {measures[active][0] === "net" && (
             <p>
               主页 Ping · 最近一小时丢包{" "}
@@ -381,7 +453,9 @@ export default function PerformanceDetail({
           <details>
             <summary>如何解读这些数据</summary>
             <p>
-              压缩测试使用固定输入，最多 4
+              单核行业实测使用 Spare Cores 的 Dickens 文本，Gzip 级别
+              1，两次取快。型号榜按公开实例的单核中位数排序，仅代表已收录的型号。旧版
+              zlib 测试使用固定输入，最多 4
               线程。轻量模式并发与单线程共用一次测量。内存读写包含缓存效果，随机索引耗时包含
               Python 循环开销。磁盘仅测探测器所在文件系统，压力为系统最近 10
               秒的等待占比。
@@ -389,10 +463,10 @@ export default function PerformanceDetail({
             <p>
               {data.network === "panel"
                 ? "面板短传为 64 KiB HTTP 请求的有效吞吐，含建连时间。极差取三次请求的最大耗时减最小耗时，不能代表端口峰值带宽。"
-                : "网络使用已配置线路的新测速样本，按端点与参数分组。请从网络检测运行对应测速方案。"}
+                : "网络使用已配置线路的新测速样本，只保留当前端点与参数的结果。请从网络检测运行对应测速方案。"}
             </p>
             <p>
-              只统计当前测试条件下的有效结果。设备、探测模式、网络目标变化后，旧组数据不计入新组。未启用或跳过的项目留空。
+              只统计当前测试条件下的有效结果。设备、探测模式、网络目标变化后，单独统计新条件下的记录。未启用或跳过的项目留空。
             </p>
           </details>
           {admin && (

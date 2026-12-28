@@ -1471,6 +1471,137 @@ def _disk_rates(values, directory, light):
                     values[key + "P99"] = sorted(elapsed)[math.ceil(.99 * len(elapsed)) - 1]
 
 
+# The Inspector uses Python gzip.compress on the Silesia dickens corpus.
+# Cache only the fixed, digest-checked input, never an executable or remote URL
+# supplied by a job. Old controllers don't send standardCpu and incur no I/O.
+_CORPUS_URL = ("https://raw.githubusercontent.com/MiloszKrajewski/SilesiaCorpus/"
+               "3f3fa2cdbbb3795c903b74e774acb309e1360337/dickens.zip")
+_CORPUS_SHA = "b0fcae3adb0334b5b3b73b1d1d06edfc5839c0bb7561255e0c490ab4682b46cc"
+_CORPUS_SIZE = 3685084
+
+
+def _load_corpus(directory):
+    import io
+    import zipfile
+    cache = Path(directory) / "dickens-v1.zip"
+
+    def verified(file):
+        if file.is_symlink() or not file.is_file() or file.stat().st_size != _CORPUS_SIZE:
+            return None
+        with file.open("rb") as fp:
+            blob = fp.read(_CORPUS_SIZE + 1)
+        return blob if hashlib.sha256(blob).hexdigest() == _CORPUS_SHA else None
+
+    data = verified(cache)
+    if not data:
+        if shutil.disk_usage(directory).free < 128 * _MIB:
+            raise BufferError("space")
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            dest = Path(tmp) / "input.zip"
+            code, _, _ = execute(["curl", "-q", "-fsS", "--proto", "=https", "--max-filesize",
+                                  str(_CORPUS_SIZE), "--retry", "1", "--connect-timeout", "4",
+                                  "--max-time", "12", "-o", str(dest), _CORPUS_URL], timeout=27)
+            data = verified(dest)
+            if code or not data:
+                raise ValueError("input")
+            os.replace(dest, cache)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return archive.read("dickens")
+
+
+def _gzip_rate(directory):
+    import gzip
+    block = _load_corpus(directory)
+    first = gzip.compress(block, compresslevel=1)
+    if gzip.decompress(first) != block or abs(len(first) / len(block) * 100 - 44.99047628) >= 0.001:
+        raise ValueError("version")
+    del first
+    times = []
+    for _ in range(2):
+        if cancelled():
+            raise RuntimeError("cancelled")
+        start = time.perf_counter()
+        gzip.compress(block, compresslevel=1)
+        times.append(time.perf_counter() - start)
+    return len(block) / min(times) / 1e6
+
+
+def _score_cpu(values, threads, cpus):
+    env = dict(os.environ, LC_ALL="C")
+    code, out, err = execute(["stress-ng", "--version"], timeout=3, env=env)
+    version = re.search(r"\b0\.(17\.08|20\.01)\b", out + err)
+    if code or not version:
+        raise ValueError("version")
+    for count in ([1, threads] if cpus == threads and threads > 1 else [1]):
+        if cancelled():
+            return
+        code, out, err = execute(["stress-ng", "--metrics", "--cpu", str(count),
+                                  "--cpu-method", "div16", "-t", "10"], timeout=15, env=env)
+        # The fifth numeric column is throughput in real (wall-clock) time.
+        match = re.search(r"metrc:\s*\[\s*\d+\]\s+cpu\s+(?:[\d.]+\s+){4}([\d.]+)", out + err)
+        if code or not match:
+            raise RuntimeError("stress")
+        values[("div" if count == 1 else "full") + version[1][:2]] = float(match[1])
+
+
+def _bw64(values, threads):
+    tool = shutil.which("bw_mem")
+    if not tool:
+        tool = next((str(p) for p in Path("/usr/lib/lmbench/bin").glob("*/bw_mem") if p.is_file()), "bw_mem")
+    code, out, err = execute([tool, "-P", str(threads), "64M", "rd"], timeout=10, env=dict(os.environ, LC_ALL="C"))
+    match = re.search(r"^64(?:\.0+)?\s+([\d.]+)\s*$", out + "\n" + err, re.M)
+    if code or not match:
+        raise RuntimeError("bw")
+    values["bw64"] = float(match[1]) / 1000
+
+
+def _geekbench(values):
+    # Only locally installed Pro with offline execution. Do not use trial mode.
+    code, out, err = execute(["geekbench6", "--version"], timeout=4)
+    if code or not re.search(r"Geekbench 6\.7\.1 Pro\b", out + err):
+        raise ValueError("version")
+    code, out, _ = execute(["geekbench6", "--no-upload"], timeout=100)
+    single = re.search(r"Single-Core Score\s+(\d+)", out)
+    multi = re.search(r"Multi-Core Score\s+(\d+)", out)
+    if code or not single or not multi:
+        raise RuntimeError("geek")
+    values.update(geek6=int(single[1]), geekMulti=int(multi[1]))
+
+
+def _standards(options, directory, values, skipped, light, threads, cpus):
+    modules = options.get("modules", [])
+    tests = []
+    if "cpu" in modules and options.get("standardCpu") is True:
+        tests.append(("gzip", 96, lambda: values.update(gzip1=_gzip_rate(directory))))
+    if options.get("extended") is True:
+        if "cpu" in modules and light:
+            skipped.append("stress:light")
+        elif "cpu" in modules:
+            tests.append(("stress", 256, lambda: _score_cpu(values, threads, cpus)))
+        if "ram" in modules and (light or threads != cpus):
+            skipped.append("bw:light" if light else "bw:cores")
+        elif "ram" in modules:
+            tests.append(("bw", 192 + threads * 64, lambda: _bw64(values, threads)))
+    if "cpu" in modules and options.get("geekbench") is True:
+        if light or cpus > 4:
+            skipped.append("geek:light" if light else "geek:cores")
+        else:
+            tests.append(("geek", 3072, lambda: _geekbench(values)))
+    for name, threshold, run in tests:
+        if cancelled():
+            return
+        try:
+            if performance_capacity()[1] < threshold:
+                skipped.append(name + ":memory")
+            else:
+                run()
+        except BufferError:
+            skipped.append(name + ":space")
+        except (OSError, RuntimeError, ValueError, MemoryError, subprocess.SubprocessError) as err:
+            reason = str(err) if str(err) in ("version", "input") else "unavailable"
+            skipped.append(name + ":" + reason)
+
+
 def performance(options, directory, link):
     total, available, cpus = performance_capacity()
     light = options.get("profile") != "standard" or total < 768 or available < 256 or cpus < 2
@@ -1507,6 +1638,7 @@ def performance(options, directory, link):
             skipped.append(name + ":space")
         except (OSError, ValueError, RuntimeError, MemoryError, AttributeError, TimeoutError):
             skipped.append(name + ":unavailable")
+    _standards(options, directory, values, skipped, light, threads, cpus)
     return {"kind": "performance", "state": "partial" if skipped and values else "ok" if values else "failed",
             "profile": "light" if light else "standard", "threads": threads, "cores": cpus, "memory": total,
             "arch": os.uname().machine, "skipped": skipped,

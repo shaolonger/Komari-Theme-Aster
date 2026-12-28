@@ -48,9 +48,8 @@ function authorized(req, res) {
 }
 function readBody(req) {
   const workerResult = /^\/api\/aster-network-observatory\/v2\/workers\/(?:node|probe)\/[^/]+\/result(?:\?|$)/.test(String(req.url || ""));
-  const reference = req.url === "/api/aster-network-observatory/v2/performance/reference";
-  if (!req.body || req.body.length > (workerResult || reference ? 1000000 : 131072))
-    throw new Error(workerResult || reference ? "结果请求为空或超过 1 MB" : "请求内容为空或超过 128 KiB");
+  if (!req.body || req.body.length > (workerResult ? 1000000 : 131072))
+    throw new Error(workerResult ? "结果请求为空或超过 1 MB" : "请求内容为空或超过 128 KiB");
   return JSON.parse(req.body);
 }
 function load() {
@@ -68,5 +67,6 @@ function load() {
   );
   server.cron("* * * * *", () => {
     void worker.tick();
+    worker.measurements.refresh(worker.read());
   });
 }

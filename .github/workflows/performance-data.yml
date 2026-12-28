@@ -1,0 +1,42 @@
+name: Refresh Spare Cores
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 4 * * *"
+concurrency: spare-cores-snapshot
+permissions:
+  contents: write
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main' && github.repository == 'shaolonger/Komari-Theme-Aster'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read raw Inspector data and build the CC BY-SA snapshot
+        run: |
+          git clone --depth=1 --no-checkout https://github.com/SpareCores/sc-inspector-data.git "$RUNNER_TEMP/inspector"
+          python3 scripts/build-spare-cores.py "$RUNNER_TEMP/inspector" spare-cores.json
+          node -e 'require("./network-observatory/plugin/src/spare-cores.js").check(require("./spare-cores.json"))'
+      - name: Publish only changed snapshots as GitHub-signed commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          branch=performance-data
+          if ! gh api "$repo/git/ref/heads/$branch" --silent; then
+            gh api "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$GITHUB_SHA" --silent
+          fi
+          previous=$(gh api "$repo/contents?ref=$branch" --jq '.[] | select(.name=="spare-cores.json") | .sha')
+          if [[ "$previous" == "$(git hash-object spare-cores.json)" ]]; then
+            echo "Snapshot unchanged"
+            exit 0
+          fi
+          digest=$(sha256sum spare-cores.json | cut -d' ' -f1)
+          base64 -w0 spare-cores.json > "$RUNNER_TEMP/snapshot.b64"
+          jq -n --arg branch "$branch" --arg sha "$previous" --arg digest "$digest" --rawfile content "$RUNNER_TEMP/snapshot.b64" \
+            '{branch:$branch,message:("Spare Cores SHA256 "+$digest),content:$content} + (if $sha=="" then {} else {sha:$sha} end)' |
+            gh api -X PUT "$repo/contents/spare-cores.json" --input - --jq '.commit.sha'

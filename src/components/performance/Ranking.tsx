@@ -1,95 +1,119 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { useAllNodeMeta } from "@/hooks/useNode";
-import { useThemeSettings } from "@/hooks/useThemeSettings";
 import { useAuth } from "@/hooks/useAuth";
-import { calculateCostSummary, getExchangeRates } from "@/utils/cost";
-import { usePerformance } from "./api";
+import { useAllNodeMeta } from "@/hooks/useNode";
+import { api, usePerformance } from "./api";
 import {
-  channel,
-  change,
-  compare,
   details,
   fmt,
-  groups,
-  keys,
-  lower,
+  ladderKey,
+  ladderMetrics,
   measures,
-  primary,
-  type Metric,
-  type Sort,
+  percentile,
+  type Entry,
+  type LadderKey,
+  type Reference,
 } from "./metrics";
 import "./workspace.css";
-const uses = [
-  ["建站", "single"],
-  ["数据库", "randReadP99"],
-  ["Docker", "copy"],
-  ["下载", "down"],
-  ["游戏", "rtt"],
-  ["备份", "seqWrite"],
-] as const;
-const sorts = {
-  mid: "实测中位数",
-  peak: "高峰表现",
-  stability: "高峰波动",
-  value: "每元性能",
+
+const size = 50;
+const labels: Record<LadderKey, string> = {
+  gzip1: "单核 · Gzip",
+  model: "CPU 型号",
+  div17: "单核 · div16 0.17",
+  div20: "单核 · div16 0.20",
+  full17: "多核 · div16 0.17",
+  full20: "多核 · div16 0.20",
+  bw64: "内存带宽",
+  fio4k: "磁盘 4K 读",
+  geek6: "单核 · GB6",
+  geekMulti: "多核 · GB6",
 };
+type Board = Reference & { items: Entry[]; metric: LadderKey };
 export default function Ranking() {
-  const [params] = useSearchParams();
-  const [metric, set] = useState<Metric>(
-    keys.find((m) => m === params.get("metric")) ?? "multi",
-  );
-  const [days, range] = useState(params.get("days") === "30" ? 30 : 7);
-  const [sort, order] = useState<Sort>("mid");
-  const [search, filter] = useState("");
-  const [cohort, group] = useState("");
-  const meta = useAllNodeMeta(),
-    admin = useAuth().data?.logged_in === true;
-  const { costRateApiUrl, costIgnoredNodes } = useThemeSettings();
-  const rates = useQuery({
-    queryKey: ["cost-rates", costRateApiUrl],
-    queryFn: () => getExchangeRates(costRateApiUrl),
+  const [params, setParams] = useSearchParams();
+  const metric = ladderKey(params.get("metric"));
+  const days = params.get("days") === "30" ? 30 : 7;
+  const admin = useAuth().data?.logged_in === true;
+  const meta = useAllNodeMeta();
+  const overview = usePerformance(days);
+  const board = useQuery({
+    queryKey: [
+      "performance",
+      admin,
+      "ladder",
+      metric,
+      overview.data?.reference?.commit,
+    ],
+    enabled: !!overview.data?.reference?.commit,
+    queryFn: ({ signal }) =>
+      api<Board>(
+        (admin ? "" : "public/") + "performance/ladder?metric=" + metric,
+        "GET",
+        undefined,
+        signal,
+      ),
     staleTime: 3600000,
-    enabled: sort === "value",
-    retry: 1,
+    refetchOnWindowFocus: false,
+    retry: false,
   });
-  const { data, error, isPending, refetch } = usePerformance(days);
-  const byId = new Map(meta.map((n) => [n.uuid, n]));
-  const prices = new Map<string, number>();
-  if (rates.data && sort === "value") {
-    for (const row of calculateCostSummary(
-      meta,
-      costIgnoredNodes,
-      rates.data.rates,
-    ).details)
-      if (row.counted && row.monthlyCny > 0)
-        prices.set(row.uuid, row.monthlyCny);
-  }
-  const ranked = data ? compare(data, metric, sort, prices) : [];
-  const cohorts = [...new Set(ranked.map((r) => r.stats.cohort))];
-  const target = params.get("node");
-  const visible = ranked.filter(
-    (r) =>
-      (!cohort || cohort === r.stats.cohort) &&
-      [r.id, byId.get(r.id)?.name, byId.get(r.id)?.group]
-        .join(" ")
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
+  const [search, filter] = useState("");
+  const [page, go] = useState<number>();
+  const nodes = overview.data?.nodes;
+  const options = meta.filter((n) => nodes?.[n.uuid]);
+  const selected =
+    options.find((n) => n.uuid === params.get("node")) ?? options[0];
+  const node = selected ? nodes?.[selected.uuid] : undefined;
+  const list = board.data?.items ?? [];
+  const isModel = metric === "model",
+    isDisk = metric === "fio4k";
+  const unit = isModel ? "MB/s" : isDisk ? "IOPS" : measures[metric][2];
+  const current = board.data?.commit === overview.data?.reference?.commit;
+  const ref = current ? node?.reference : undefined;
+  const rank =
+    current && !isModel && !isDisk ? node?.ranks?.[metric] : undefined;
+  const score = isModel
+    ? ref?.score
+    : isDisk
+      ? undefined
+      : node?.metrics[metric]?.mid;
+  const index = isModel
+    ? list.findIndex((row) => row.name === ref?.name)
+    : rank
+      ? Math.min(list.length - 1, rank.ahead)
+      : -1;
+  const needle = search.trim().toLowerCase();
+  const rows = needle
+    ? list.filter((row) =>
+        (row.name + " " + (row.model ?? "")).toLowerCase().includes(needle),
+      )
+    : list;
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const pos = Math.min(
+    pages - 1,
+    page ?? Math.max(0, Math.floor(index / size)),
   );
-  const [kind, label, unit] = measures[metric];
-  const asc = sort === "stability" || lower(metric);
-  function choose(m: Metric) {
-    set(m);
-    group("");
-    if (lower(m) && sort === "value") order("mid");
+  const target = list[index];
+  function choose(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    next.set(key, value);
+    setParams(next, { replace: true });
+    filter("");
+    go(undefined);
   }
+  const visible = new Map<string, typeof options>();
+  for (const n of options) {
+    const name = nodes?.[n.uuid].reference?.name;
+    if (name) visible.set(name, [...(visible.get(name) ?? []), n]);
+  }
+  const error = overview.error ?? board.error;
   return (
     <main className="pf pf-board">
       <div className="pf-row">
         <div>
-          <small>ASTER / PERFORMANCE</small>
-          <h1>性能排行榜</h1>
+          <small>ASTER / SPARE CORES</small>
+          <h1>性能天梯</h1>
         </div>
         <div className="pf-tools">
           <Link to="/">首页</Link>
@@ -98,201 +122,200 @@ export default function Ranking() {
               性能观测设置
             </Link>
           )}
-          {[7, 30].map((n) => (
-            <button
-              key={n}
-              aria-pressed={days === n}
-              onClick={() => {
-                range(n);
-                group("");
-              }}
-            >
-              {n} 天
-            </button>
-          ))}
-          <button onClick={() => void refetch()}>刷新</button>
         </div>
       </div>
       <section>
-        <div className="pf-row">
-          <div className="pf-tools">
-            {primary.map((m) => (
-              <button
-                key={m}
-                aria-pressed={kind === measures[m][0]}
-                onClick={() => choose(m)}
-              >
-                {groups[measures[m][0]]}
-              </button>
-            ))}
-          </div>
-          <div className="pf-tools">
-            <small>按场景选指标</small>
-            {uses.map(([name, m]) => (
-              <button
-                key={name}
-                onClick={() => choose(m)}
-                title={measures[m][1]}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        </div>
         <div className="pf-tools">
-          <select
-            aria-label="排名指标"
-            value={metric}
-            onChange={(e) => choose(e.target.value as Metric)}
-          >
-            {keys
-              .filter((m) => measures[m][0] === kind)
-              .map((m) => (
-                <option key={m} value={m}>
-                  {measures[m][1]}
-                </option>
-              ))}
-          </select>
-          <select
-            aria-label="排名方式"
-            value={sort}
-            onChange={(e) => {
-              order(e.target.value as Sort);
-              group("");
-            }}
-          >
-            {(Object.keys(sorts) as Sort[]).map((s) => (
-              <option
-                key={s}
-                value={s}
-                disabled={s === "value" && lower(metric)}
-              >
-                {sorts[s]}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="对比组"
-            value={cohort}
-            onChange={(e) => group(e.target.value)}
-          >
-            <option value="">全部组 · 分组排名</option>
-            {cohorts.map((c) => (
-              <option key={c}>{c}</option>
-            ))}
-          </select>
-          <input
-            type="search"
-            placeholder="搜索节点、分组"
-            value={search}
-            onChange={(e) => filter(e.target.value)}
-          />
+          {ladderMetrics.map((m) => (
+            <button
+              key={m}
+              aria-pressed={m === metric}
+              onClick={() => choose("metric", m)}
+            >
+              {labels[m]}
+            </button>
+          ))}
         </div>
-        <div className="pf-row">
-          <h3>
-            {label} · {sorts[sort]} {asc ? "↑ 越低越好" : "↓ 越高越好"}
-          </h3>
-          {data && (
-            <small>
-              {kind === "net" ? channel(data) + " · " : ""}
-              {data.timezone} · 高峰 {data.peakStart}:00–{data.peakEnd}:00 ·{" "}
-              {visible.length} 台
-            </small>
-          )}
-        </div>
-        <small>
-          仅同组比较，搜索保留原名次。
-          {sort === "value"
-            ? "实测中位数除以折合人民币月费，仅含计费有效节点。"
-            : sort === "stability"
-              ? "按高峰相对平峰的变化绝对值升序，两个时段各需至少两次且基准非零。"
-              : "分数相同并列。单台样本不标名次。"}
-          {kind === "net" &&
-            data?.network === "panel" &&
-            "面板短传包含 HTTP 连接耗时，不能代表端口峰值。"}
-        </small>
-        {sort === "value" && rates.isError && (
-          <p>汇率不可用，暂无法计算每元性能。</p>
-        )}
-        {!visible.length ? (
+        {error ? (
+          <p role="alert">{error.message}</p>
+        ) : !overview.isPending && !overview.data?.reference?.commit ? (
           <p className="pf-empty">
-            {error?.message ||
-              (isPending || (sort === "value" && rates.isPending)
-                ? "正在计算排名…"
-                : "暂无符合条件的实测样本。请检查观测范围、检测项目与时间窗口。")}
+            暂无公开的性能参考。请确认已启用性能观测并更新插件至 1.31.0。
           </p>
+        ) : !board.data ? (
+          <p>正在读取本地参考库…</p>
         ) : (
-          <div className="pf-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>名次</th>
-                  <th>节点 / 分组</th>
-                  <th>{sorts[sort]}</th>
-                  <th>平峰</th>
-                  <th>高峰</th>
-                  <th>变化</th>
-                  {sort === "value" && <th>月费</th>}
-                  <th>样本</th>
-                  <th>最近实测</th>
-                </tr>
-              </thead>
-              {cohorts.map((c) => {
-                const list = visible.filter((r) => r.stats.cohort === c);
-                if (!list.length) return null;
-                const max = Math.max(...list.map((r) => r.value));
-                return (
-                  <tbody key={c}>
-                    <tr>
-                      <th colSpan={sort === "value" ? 9 : 8}>
-                        {c} · {list[0].total} 台
-                      </th>
-                    </tr>
-                    {list.map((r) => {
-                      const node = byId.get(r.id);
-                      return (
-                        <tr key={r.id} data-selected={r.id === target}>
-                          <td>
-                            <b>{r.total === 1 ? "—" : "#" + r.rank}</b>
-                          </td>
-                          <td>
-                            <Link to={details(r.id, metric)}>
-                              {node?.name || r.id}
-                            </Link>{" "}
-                            <small>{node?.group}</small>
-                          </td>
-                          <td>
-                            <div className="pf-score">
-                              <i
-                                style={{
-                                  width:
-                                    (max ? (100 * r.value) / max : 0) + "%",
-                                }}
-                              />
-                              <b>
-                                {fmt(r.value)}{" "}
-                                {sort === "stability"
-                                  ? "%"
-                                  : unit + (sort === "value" ? "/元" : "")}
-                              </b>
-                            </div>
-                          </td>
-                          <td>{fmt(r.stats.day)}</td>
-                          <td>{fmt(r.stats.peak)}</td>
-                          <td>{change(r.stats)}</td>
-                          {sort === "value" && (
-                            <td>¥{fmt(prices.get(r.id))}</td>
-                          )}
-                          <td>{r.stats.count}</td>
-                          <td>{new Date(r.stats.at).toLocaleString()}</td>
-                        </tr>
+          <>
+            <div className="pf-row">
+              <h3>
+                {labels[metric]} · {list.length}{" "}
+                {isModel ? "款处理器" : "条云实例记录"}
+              </h3>
+              <small>
+                <a
+                  href={
+                    "https://github.com/SpareCores/sc-inspector-data/tree/" +
+                    board.data.commit
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Spare Cores ↗
+                </a>{" "}
+                · {board.data.date} · Aster 筛选汇总 ·{" "}
+                <a
+                  href="https://creativecommons.org/licenses/by-sa/4.0/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  CC BY-SA 4.0
+                </a>
+              </small>
+            </div>
+            <p>
+              {isModel
+                ? "按各型号单线程 Gzip 实测中位数排序。同型号 VPS 的配额与调度表现可能不同。"
+                : isDisk
+                  ? "公开 fio 3.43 单盘 4K 随机读取，QD1。工作集和设备不同，本机小文件测试仅在详情中展示。"
+                  : metric === "gzip1"
+                    ? "单线程 Gzip 级别 1，固定 Dickens 文本。排名仅覆盖收录的云实例，反映压缩吞吐。"
+                    : metric === "bw64"
+                      ? "LMbench · bw_mem 64M rd，按实例全部逻辑 CPU 的总读取带宽排序。"
+                      : metric.startsWith("geek")
+                        ? "Geekbench 6.7.1 · 仅收录相同版本的测试结果。"
+                        : "stress-ng " +
+                          (metric.endsWith("17") ? "0.17.08" : "0.20.01") +
+                          " · div16 · 10 秒，" +
+                          (metric.startsWith("full")
+                            ? "使用实例全部逻辑 CPU。"
+                            : "使用单个工作线程。")}
+            </p>
+            {selected && !isDisk && (
+              <div className="pf-row pf-location">
+                <select
+                  aria-label="定位节点"
+                  value={selected.uuid}
+                  onChange={(e) => choose("node", e.target.value)}
+                >
+                  {options.map((n) => (
+                    <option key={n.uuid} value={n.uuid}>
+                      {n.name}
+                    </option>
+                  ))}
+                </select>
+                <strong>
+                  {isModel
+                    ? ref
+                      ? ref.name + " · #" + ref.rank + " / " + ref.total
+                      : "型号未收录"
+                    : rank
+                      ? days +
+                        " 天中位数 " +
+                        fmt(score) +
+                        " " +
+                        unit +
+                        " · " +
+                        percentile(rank)
+                      : "暂无对应的标准实测"}
+                </strong>
+                <div className="pf-tools">
+                  <button
+                    disabled={index < 0}
+                    onClick={() => {
+                      filter("");
+                      go(undefined);
+                      requestAnimationFrame(() =>
+                        document
+                          .querySelector(".pf-board tr[data-selected=true]")
+                          ?.scrollIntoView({ block: "center" }),
                       );
-                    })}
+                    }}
+                  >
+                    定位参考位置
+                  </button>
+                  <Link to={details(selected.uuid, isModel ? "gzip1" : metric)}>
+                    节点实测 ↗
+                  </Link>
+                </div>
+              </div>
+            )}
+            <div className="pf-row">
+              <input
+                type="search"
+                placeholder="搜索 CPU 型号或云实例"
+                aria-label="搜索性能天梯"
+                value={search}
+                onChange={(e) => {
+                  filter(e.target.value);
+                  go(0);
+                }}
+              />
+              <div className="pf-tools">
+                <button disabled={!pos} onClick={() => go(pos - 1)}>
+                  上一页
+                </button>
+                <span>
+                  {pos + 1} / {pages}
+                </span>
+                <button disabled={pos + 1 >= pages} onClick={() => go(pos + 1)}>
+                  下一页
+                </button>
+              </div>
+            </div>
+            {rows.length ? (
+              <div className="pf-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>名次</th>
+                      <th>{isModel ? "CPU 型号" : "云实例"}</th>
+                      <th>{isModel ? "样本数" : "CPU 型号"}</th>
+                      <th>实测 · {unit}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.slice(pos * size, (pos + 1) * size).map((row) => (
+                      <tr
+                        key={row.name + " " + row.model}
+                        data-selected={row === target}
+                      >
+                        <td>#{row.rank}</td>
+                        <td>
+                          <b>{row.name}</b>
+                          {row === target && !isModel && (
+                            <small className="pf-marker">本机附近</small>
+                          )}
+                          {isModel &&
+                            visible.get(row.name)?.map((n) => (
+                              <Link
+                                key={n.uuid}
+                                className="pf-marker"
+                                to={details(n.uuid, "gzip1")}
+                              >
+                                {n.name}
+                              </Link>
+                            ))}
+                        </td>
+                        <td>{isModel ? row.count : row.model || "—"}</td>
+                        <td>
+                          <div className="pf-score">
+                            <i
+                              style={{
+                                width: (100 * row.score) / list[0].score + "%",
+                              }}
+                            />
+                            <b>{fmt(row.score)}</b>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
-                );
-              })}
-            </table>
-          </div>
+                </table>
+              </div>
+            ) : (
+              <p className="pf-empty">没有匹配的记录</p>
+            )}
+          </>
         )}
       </section>
     </main>

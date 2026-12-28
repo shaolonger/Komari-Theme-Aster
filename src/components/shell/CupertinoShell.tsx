@@ -126,7 +126,7 @@ export default function CupertinoShell() {
       active: params.get("status") === "attention",
     },
     {
-      label:"性能排行", icon:Trophy, to:"/performance", active:location.pathname === "/performance",
+      label:"性能天梯", icon:Trophy, to:"/performance", active:location.pathname === "/performance",
     },
     {
       label: "数据统计",
