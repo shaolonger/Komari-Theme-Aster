@@ -10,17 +10,37 @@ jobs:
   refresh:
     if: github.ref == 'refs/heads/main' && github.repository == 'shaolonger/Komari-Theme-Aster'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout: |
+            scripts/build-spare-cores.py
+            network-observatory/plugin/package.json
+            network-observatory/plugin/src/spare-cores.js
+            network-observatory/plugin/src/spare-cores.json
+            network-observatory/plugin/src/json-state.js
+          sparse-checkout-cone-mode: false
       - name: Read raw Inspector data and build the CC BY-SA snapshot
         run: |
-          git clone --depth=1 --no-checkout https://github.com/SpareCores/sc-inspector-data.git "$RUNNER_TEMP/inspector"
-          python3 scripts/build-spare-cores.py "$RUNNER_TEMP/inspector" spare-cores.json
+          set -euo pipefail
+          upstream=https://github.com/SpareCores/sc-inspector-data.git
+          latest=$(git ls-remote --exit-code "$upstream" HEAD | awk '$2 == "HEAD" {print $1}')
+          [[ "$latest" =~ ^[a-f0-9]{40}$ ]]
+          seed=network-observatory/plugin/src/spare-cores.json
+          if [[ "$latest" == "$(jq -r .commit "$seed")" ]]; then
+            cp "$seed" spare-cores.json
+          elif node -e 'require("./network-observatory/plugin/src/spare-cores.js").download(fetch).then(r => {process.exitCode = r.data.commit === process.argv[1] ? 0 : 1})' "$latest"; then
+            echo "Published snapshot is current"
+            exit 0
+          else
+            git clone --depth=1 --no-checkout "$upstream" "$RUNNER_TEMP/inspector"
+            python3 scripts/build-spare-cores.py "$RUNNER_TEMP/inspector" spare-cores.json
+          fi
           node -e 'require("./network-observatory/plugin/src/spare-cores.js").check(require("./spare-cores.json"))'
       - name: Publish only changed snapshots as GitHub-signed commits
+        if: hashFiles('spare-cores.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
