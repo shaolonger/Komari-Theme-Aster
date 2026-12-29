@@ -33,5 +33,5 @@ export const instanceViews = [
     title: "网络检测",
     description: "管理探测器、检测计划，查看路由、测速与质量报告。",
   },
-  { id:"performance",label:"性能",title:"性能观测",description:"单核实测、行业参考与高峰趋势。" },
+  { id:"performance",label:"性能",title:"性能观测",description:"HQ 硬件评分、分项明细与趋势。" },
 ] as const;

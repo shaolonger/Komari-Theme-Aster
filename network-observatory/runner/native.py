@@ -1296,8 +1296,7 @@ def measure(job):
     return benchmark(job["target"], options, job.get("credentials"))
 
 
-# Keep local tests in the existing runner bundle: older updaters install a
-# fixed allowlist of Python files. Only fixed operations, never shell input.
+# Shared read-only cgroup capacity check for full hardware tests.
 _MIB = 1024 * 1024
 
 
@@ -1338,368 +1337,107 @@ def performance_capacity():
     return total, min(total, available), cpus
 
 
-def _pressure(values, name):
-    try:
-        line = Path("/proc/pressure/" + name).read_text().splitlines()[0]
-        values[name + "Pressure"] = float(re.search(r"avg10=([0-9.]+)", line).group(1))
-    except (OSError, ValueError, IndexError, AttributeError):
-        pass
+# Keep the fixed operation in the existing runner file so earlier updaters
+# with an explicit file allowlist also install it. No commands from the panel.
+HQ_SCRIPT = ("https://raw.githubusercontent.com/xykt/HardwareQuality/55af322f1f2c0b4f2aac15b7c473748f4a036d80/hardware.sh",
+             "97ce4b010c2e9789d1b42734aaf46907678d2d703f0e1d1a61afbb3c931ec132")
+HQ_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
+HQ_TOOLS = ("bash", "curl", "jq", "bc", "sysbench", "fio", "geekbench5")
 
 
-def _cpu_ticks():
-    try:
-        return [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
-    except (OSError, ValueError, IndexError):
-        return []
+def hq_report(raw):
+    """Only send fields consumed by the HQ display. Never relay the full archive."""
+    def pick(obj, fields):
+        if not isinstance(obj, dict):
+            return {}
+        return {k: obj[k] for k in fields.split() if isinstance(obj.get(k), (int, float, str, bool))
+                and not (isinstance(obj[k], str) and len(obj[k]) > 256)}
+    def part(*path):
+        value = raw
+        for name in path:
+            value = value.get(name) if isinstance(value, dict) else None
+        return value if isinstance(value, dict) else {}
+    scores = pick(part('Benchmark'), 'total cpu gpu memory disk total_pct cpu_pct gpu_pct memory_pct disk_pct')
+    if not isinstance(scores.get('total'), (int, float)) or scores['total'] <= 0:
+        raise ValueError("HQ 未返回加权成绩，请检查 Geekbench5、sysbench 和 fio 执行权限及内存")
+    devices = part('GPU').get('devices')
+    fio = {op: {key: pick(part('Disk', 'benchmarks', 'fio', op, key), 'bw iops') for key in keys}
+           for op, keys in [('randread', ('4K_q1', '4K_q32')), ('randwrite', ('4K_q1', '4K_q32')),
+                            ('read', ('1M_q1', '1M_q8')), ('write', ('1M_q1', '1M_q8'))]}
+    return {
+        'Head': {'GitHub': 'https://github.com/xykt/HardwareQuality', **pick(part('Head'), 'Version')},
+        'OS': pick(part('OS'), 'name virtualization'),
+        'Benchmark': scores,
+        'CPU': {**pick(part('CPU'), 'model'), 'topology': pick(part('CPU', 'topology'), 'cores threads'),
+                'frequency_mhz': pick(part('CPU', 'frequency_mhz'), 'current'),
+                'cache': pick(part('CPU', 'cache'), 'l3'),
+                'features': pick(part('CPU', 'features'), 'aes avx2 bmi neon sve virtualization ept'),
+                'benchmarks': {'sysbench': pick(part('CPU', 'benchmarks', 'sysbench'), 'single'),
+                               'geekbench5': pick(part('CPU', 'benchmarks', 'geekbench5'), 'url single multi')}},
+        'GPU': {'summary': pick(part('GPU', 'summary'), 'count driver_loaded'),
+                'devices': [pick(devices[0], 'name')] if isinstance(devices, list) and devices else [],
+                'benchmarks': {'geekbench5': pick(part('GPU', 'benchmarks', 'geekbench5'), 'score')}},
+        'Memory': {'summary': pick(part('Memory', 'summary'), 'total'),
+                   'virtualization': pick(part('Memory', 'virtualization'), 'balloon ksm'),
+                   'benchmarks': pick(part('Memory', 'benchmarks'), 'latency_ns read_MBps write_MBps')},
+        'Disk': {'summary': pick(part('Disk', 'summary'), 'total_bytes'), 'benchmarks': {'fio': fio}},
+    }
 
 
-def _cpu_rates(values, threads, light):
-    import zlib
-    # Fixed 64 KiB repeating input. Count completed bytes, including
-    # worker start skew in a shared wall-clock window. zlib releases the GIL.
-    block = bytes(range(256)) * 256
-    def rate(n):
-        def work():
-            count = 0
-            while not cancelled() and time.monotonic() < deadline:
-                zlib.compress(block, 6)
-                count += 1
-            return count
-        start = time.monotonic()
-        deadline = start + (0.25 if light else 0.75)
-        if n == 1:
-            count = work()
-        else:
-            with ThreadPoolExecutor(max_workers=n) as pool:
-                count = sum(pool.map(lambda _: work(), range(n)))
-        return count * len(block) / 1e6 / (time.monotonic() - start)
-    before = _cpu_ticks()
-    values["single"] = rate(1)
-    if threads > 1:
-        values["multi"] = rate(threads)
-    else:
-        values["multi"] = values["single"]
-    if not light and not cancelled():
-        values["sustained"] = statistics.median(rate(threads) for _ in range(3))
-    after = _cpu_ticks()
-    if len(before) == len(after) == 8 and sum(after) > sum(before) and after[7] >= before[7]:
-        values["steal"] = 100 * (after[7] - before[7]) / (sum(after) - sum(before))
-
-
-def _memory_rates(values, light):
-    import ctypes
-    size = (2 if light else 16) * _MIB
-    src, dst = ctypes.create_string_buffer(size), ctypes.create_string_buffer(size)
-    libc = ctypes.CDLL(None)
-    scan = libc.memchr
-    scan.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
-    scan.restype = ctypes.c_void_p
-    ctypes.memset(src, 42, size)
-    for key, action in (("copy", lambda: ctypes.memmove(dst, src, size)),
-                        ("readMem", lambda: scan(src, 0, size)),
-                        ("writeMem", lambda: ctypes.memset(dst, 1, size))):
-        if cancelled():
-            return
-        action()
-        start, loops = time.monotonic(), 0
-        while time.monotonic() - start < (0.08 if light else 0.22) and not cancelled():
-            action()
-            loops += 1
-        if loops:
-            values[key] = loops * size / 1e9 / (time.monotonic() - start)
-
-
-    # A dependent chain, one index per cache line. This measures end-to-end
-    # indexed access in Python, not a raw DRAM latency. Reuse the same buffer.
-    if not cancelled():
-        with memoryview(src).cast("B").cast("I") as chain:
-            count = len(chain) // 16
-            index = 0
-            for _ in range(count):
-                following = (index * 1664525 + 1013904223) % count
-                chain[index * 16] = following * 16
-                index = following
-            start = time.perf_counter_ns()
-            for _ in range(count):
-                index = chain[index]
-            values["access"] = (time.perf_counter_ns() - start) / count
-
-
-def _disk_rates(values, directory, light):
-    import mmap
-    import random
-    if not hasattr(os, "O_DIRECT") or not hasattr(os, "preadv"):
-        raise OSError("direct")
-    size = (8 if light else 32) * _MIB
-    if shutil.disk_usage(directory).free < 192 * _MIB + size:
-        raise BufferError("space")
-    # Unlinked private temporary file, direct QD1, no raw devices or cache drop.
-    # Sequential and random writes together never exceed twice the file size.
-    import fcntl
-    with tempfile.TemporaryFile(dir=directory) as f, mmap.mmap(-1, _MIB) as page:
-        fd = f.fileno()
-        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_DIRECT)
-        page[:] = os.urandom(_MIB)
-        for key, write, stride in (("seqWrite", True, _MIB), ("seqRead", False, _MIB),
-                                   ("randRead", False, 4096), ("randWrite", True, 4096)):
-            if cancelled():
-                return
-            count = size // stride
-            offsets = list(range(0, size, stride))
-            if stride == 4096:
-                random.Random(117).shuffle(offsets)
-            elapsed = []
-            with memoryview(page)[:stride] as buf:
-                start = time.monotonic()
-                for pos in offsets:
-                    t = time.monotonic()
-                    if cancelled() or t - start > 3:
-                        break
-                    n = (os.pwritev if write else os.preadv)(fd, [buf], pos)
-                    if n != stride:
-                        raise OSError("short io")
-                    elapsed.append((time.monotonic() - t) * 1000)
-                if write:
-                    os.fdatasync(fd)
-                duration = time.monotonic() - start
-            if key == "seqWrite" and len(elapsed) != count:
-                raise TimeoutError("write")
-            if len(elapsed) >= min(100, count):
-                values[key] = len(elapsed) / duration * (stride / 1e6 if stride != 4096 else 1)
-                if stride == 4096:
-                    values[key + "Avg"] = statistics.mean(elapsed)
-                    values[key + "P99"] = sorted(elapsed)[math.ceil(.99 * len(elapsed)) - 1]
-
-
-# The Inspector uses Python gzip.compress on the Silesia dickens corpus.
-# Cache only the fixed, digest-checked input, never an executable or remote URL
-# supplied by a job. Old controllers don't send standardCpu and incur no I/O.
-_CORPUS_URL = ("https://raw.githubusercontent.com/MiloszKrajewski/SilesiaCorpus/"
-               "3f3fa2cdbbb3795c903b74e774acb309e1360337/dickens.zip")
-_CORPUS_SHA = "b0fcae3adb0334b5b3b73b1d1d06edfc5839c0bb7561255e0c490ab4682b46cc"
-_CORPUS_SIZE = 3685084
-
-
-def _load_corpus(directory):
-    import io
-    import zipfile
-    cache = Path(directory) / "dickens-v1.zip"
-
-    def verified(file):
-        if file.is_symlink() or not file.is_file() or file.stat().st_size != _CORPUS_SIZE:
-            return None
-        with file.open("rb") as fp:
-            blob = fp.read(_CORPUS_SIZE + 1)
-        return blob if hashlib.sha256(blob).hexdigest() == _CORPUS_SHA else None
-
-    data = verified(cache)
-    if not data:
-        if shutil.disk_usage(directory).free < 128 * _MIB:
-            raise BufferError("space")
-        with tempfile.TemporaryDirectory(dir=directory) as tmp:
-            dest = Path(tmp) / "input.zip"
-            code, _, _ = execute(["curl", "-q", "-fsS", "--proto", "=https", "--max-filesize",
-                                  str(_CORPUS_SIZE), "--retry", "1", "--connect-timeout", "4",
-                                  "--max-time", "12", "-o", str(dest), _CORPUS_URL], timeout=27)
-            data = verified(dest)
-            if code or not data:
-                raise ValueError("input")
-            os.replace(dest, cache)
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        return archive.read("dickens")
-
-
-def _gzip_rate(directory):
-    import gzip
-    block = _load_corpus(directory)
-    first = gzip.compress(block, compresslevel=1)
-    if gzip.decompress(first) != block or abs(len(first) / len(block) * 100 - 44.99047628) >= 0.001:
-        raise ValueError("version")
-    del first
-    times = []
-    for _ in range(2):
-        if cancelled():
-            raise RuntimeError("cancelled")
-        start = time.perf_counter()
-        gzip.compress(block, compresslevel=1)
-        times.append(time.perf_counter() - start)
-    return len(block) / min(times) / 1e6
-
-
-def _score_cpu(values, threads, cpus):
-    env = dict(os.environ, LC_ALL="C")
-    code, out, err = execute(["stress-ng", "--version"], timeout=3, env=env)
-    version = re.search(r"\b0\.(17\.08|20\.01)\b", out + err)
-    if code or not version:
-        raise ValueError("version")
-    for count in ([1, threads] if cpus == threads and threads > 1 else [1]):
-        if cancelled():
-            return
-        code, out, err = execute(["stress-ng", "--metrics", "--cpu", str(count),
-                                  "--cpu-method", "div16", "-t", "10"], timeout=15, env=env)
-        # The fifth numeric column is throughput in real (wall-clock) time.
-        match = re.search(r"metrc:\s*\[\s*\d+\]\s+cpu\s+(?:[\d.]+\s+){4}([\d.]+)", out + err)
-        if code or not match:
-            raise RuntimeError("stress")
-        values[("div" if count == 1 else "full") + version[1][:2]] = float(match[1])
-
-
-def bw_tool():
-    tool = shutil.which("bw_mem")
-    if tool:
-        return tool
-    base = Path("/usr/lib/lmbench/bin")
-    for path in (base / "bw_mem", *base.glob("*/bw_mem")):
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path)
-
-
-def _bw64(values, threads):
-    tool = bw_tool() or "bw_mem"
-    code, out, err = execute([tool, "-P", str(threads), "64M", "rd"], timeout=10, env=dict(os.environ, LC_ALL="C"))
-    match = re.search(r"^64(?:\.0+)?\s+([\d.]+)\s*$", out + "\n" + err, re.M)
-    if code or not match:
-        raise RuntimeError("bw")
-    values["bw64"] = float(match[1]) / 1000
-
-
-def _fio_read(directory):
-    # The controller never supplies a device, filename, job file or command.
-    if shutil.disk_usage(directory).free < 1024 * _MIB:
-        raise BufferError()
-    env = dict(os.environ, LC_ALL="C")
-    code, version, _ = execute(["fio", "--version"], timeout=4, env=env)
-    version = version.strip()
-    if code or not re.fullmatch(r"fio-3\.\d{1,3}", version):
-        raise ValueError("version")
-    with tempfile.TemporaryDirectory(prefix="fio-", dir=directory) as root:
-        deadline = time.monotonic() + 30
-        with (Path(root) / "sample").open("xb") as sample:
-            for _ in range(256):
-                if cancelled() or time.monotonic() > deadline:
-                    raise TimeoutError()
-                sample.write(os.urandom(_MIB))
-            sample.flush()
-            os.fsync(sample.fileno())
-        if cancelled():
-            raise RuntimeError("cancelled")
-        code, raw, _ = execute([
-            "fio", "--readonly", "--output-format=json", "--max-jobs=2",
-            "--name=randread_4k_qd1", "--filename=sample", "--allow_file_create=0",
-            "--size=256M", "--ioengine=libaio", "--direct=1", "--invalidate=0",
-            "--rw=randread", "--bs=4k", "--iodepth=1", "--numjobs=1",
-            "--time_based", "--ramp_time=2", "--runtime=10"],
-            timeout=22, env=env, cwd=root)
-        if code:
-            raise RuntimeError("fio")
+def hardware_quality(options, directory):
+    if not isinstance(options, dict) or set(options) != {'mode', 'timeoutMinutes'}:
+        raise ValueError('无效的 HQ 检测参数')
+    mode, minutes = options['mode'], options['timeoutMinutes']
+    if mode not in ('standard', 'deep') or type(minutes) is not int or minutes not in (30, 60, 90, 120, 150, 180):
+        raise ValueError('无效的 HQ 模式或超时')
+    total, available, cores = performance_capacity()
+    if total < 768 or available < 512:
+        raise ValueError('已跳过 HQ，需要至少 768 MiB 总内存和 512 MiB 可用内存')
+    if hasattr(os, 'getloadavg') and os.getloadavg()[0] > 1.5 * max(cores, os.cpu_count() or 1):
+        raise ValueError('负载过高，已跳过 HQ')
+    if shutil.disk_usage(directory).free < 1536 * _MIB:
+        raise ValueError('HQ 工作目录至少需要 1.5 GiB 可用空间')
+    path = HQ_PATH
+    missing = [t for t in HQ_TOOLS if not shutil.which(t, path=path)]
+    if missing:
+        raise ValueError('请先安装 HQ 依赖：' + '、'.join(missing))
+    with tempfile.TemporaryDirectory(prefix='hq-', dir=directory) as tmp:
+        root = Path(tmp)
+        env = {'HOME': tmp, 'TMPDIR': tmp, 'PATH': path, 'TERM': 'xterm', 'LANG': 'C.UTF-8'}
+        script, output = root / 'hardware.sh', root / 'hardware.json'
+        if cancelled() or not download(HQ_SCRIPT, script, env):
+            raise ValueError('检测已取消' if cancelled() else 'HardwareQuality 下载或 SHA-256 校验失败')
+        # Run upstream unchanged. Its own JSON output is separate from the
+        # console, which stays connected to the runner's service log.
+        argv = ['bash', str(script), '-n', '-d', tmp, '-o', str(output)]
+        if mode == 'deep':
+            argv.append('-V')
+        if shutil.which('nice', path=path):
+            argv = ['nice', '-n', '10'] + argv
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, env=env, cwd=tmp, start_new_session=True)
+        deadline = time.monotonic() + minutes * 60
+        while process.poll() is None:
+            if cancelled() or time.monotonic() >= deadline:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                raise ValueError('HQ 已取消' if cancelled() else 'HQ 检测超时')
+            time.sleep(.5)
+        if process.returncode or output.is_symlink() or not output.is_file() or output.stat().st_size > 2 * _MIB:
+            raise ValueError('HQ 未生成有效 JSON，退出码 ' + str(process.returncode))
         try:
-            report = json.loads(raw)
-            job, = report["jobs"]
-            read = job["read"]
-            iops = float(read["iops"])
-            if (report["fio version"] != version or job["error"] != 0 or
-                    read["runtime"] < 10000 or job["write"]["io_bytes"] or
-                    not math.isfinite(iops) or iops <= 0):
-                raise ValueError("fio")
-        except (KeyError, TypeError, ValueError) as err:
-            raise RuntimeError("fio") from err
-        return iops, version
-
-
-def _geekbench(values):
-    # Only locally installed Pro with offline execution. Do not use trial mode.
-    code, out, err = execute(["geekbench6", "--version"], timeout=4)
-    if code or not re.search(r"Geekbench 6\.7\.1 Pro\b", out + err):
-        raise ValueError("version")
-    code, out, _ = execute(["geekbench6", "--no-upload"], timeout=100)
-    single = re.search(r"Single-Core Score\s+(\d+)", out)
-    multi = re.search(r"Multi-Core Score\s+(\d+)", out)
-    if code or not single or not multi:
-        raise RuntimeError("geek")
-    values.update(geek6=int(single[1]), geekMulti=int(multi[1]))
-
-
-def _standards(options, directory, values, skipped, light, threads, cpus, metadata):
-    modules = options.get("modules", [])
-    tests = []
-    if "cpu" in modules and options.get("standardCpu") is True:
-        tests.append(("gzip", 96, lambda: values.update(gzip1=_gzip_rate(directory))))
-    if options.get("extended") is True:
-        if "cpu" in modules and light:
-            skipped.append("stress:light")
-        elif "cpu" in modules:
-            tests.append(("stress", 256, lambda: _score_cpu(values, threads, cpus)))
-    if options.get("standardMemory", options.get("extended")) is True:
-        if "ram" in modules and (light or threads != cpus):
-            skipped.append("bw:light" if light else "bw:cores")
-        elif "ram" in modules:
-            tests.append(("bw", 192 + threads * 64, lambda: _bw64(values, threads)))
-    if "disk" in modules and options.get("standardDisk") is True and options.get("diskAccepted") is True:
-        if light:
-            skipped.append("fio:light")
-        else:
-            def run_fio():
-                values["fio4k"], metadata["fioVersion"] = _fio_read(directory)
-            tests.append(("fio", 512, run_fio))
-    if "cpu" in modules and options.get("geekbench") is True:
-        if light or cpus > 4:
-            skipped.append("geek:light" if light else "geek:cores")
-        else:
-            tests.append(("geek", 3072, lambda: _geekbench(values)))
-    for name, threshold, run in tests:
-        if cancelled():
-            return
-        try:
-            if performance_capacity()[1] < threshold:
-                skipped.append(name + ":memory")
-            else:
-                run()
-        except BufferError:
-            skipped.append(name + ":space")
-        except (OSError, RuntimeError, ValueError, MemoryError, subprocess.SubprocessError) as err:
-            reason = str(err) if str(err) in ("version", "input") else "unavailable"
-            skipped.append(name + ":" + reason)
-
-
-def performance(options, directory, link):
-    total, available, cpus = performance_capacity()
-    light = options.get("profile") != "standard" or total < 768 or available < 256 or cpus < 2
-    threads = 1 if light else min(4, cpus)
-    values, skipped = {}, []
-    modules = options.get("modules", [])
-    for name in ("cpu", "ram", "disk", "net"):
-        if name not in modules or cancelled():
-            continue
-        try:
-            if values or skipped:
-                available = min(available, performance_capacity()[1])
-            if available < 48:
-                skipped.append(name + ":memory")
-                continue
-            if name == "cpu":
-                _pressure(values, "cpu")
-                _cpu_rates(values, threads, light)
-            elif name == "ram":
-                _pressure(values, "memory")
-                swap = _proc_fields("/proc/vmstat")
-                _memory_rates(values, light)
-                end = _proc_fields("/proc/vmstat")
-                if all(k in swap and k in end for k in ("pswpin", "pswpout")):
-                    values["swapPages"] = sum(end[k] - swap[k] for k in ("pswpin", "pswpout"))
-            elif name == "disk" and options.get("diskAccepted") is True:
-                _disk_rates(values, directory, light)
-                _pressure(values, "io")
-            elif name == "net" and options.get("linkAccepted") is True:
-                link(values)
-            else:
-                skipped.append(name + ":disabled")
-        except BufferError:
-            skipped.append(name + ":space")
-        except (OSError, ValueError, RuntimeError, MemoryError, AttributeError, TimeoutError):
-            skipped.append(name + ":unavailable")
-    metadata = {}
-    _standards(options, directory, values, skipped, light, threads, cpus, metadata)
-    return {**metadata, "kind": "performance", "state": "partial" if skipped and values else "ok" if values else "failed",
-            "profile": "light" if light else "standard", "threads": threads, "cores": cpus, "memory": total,
-            "arch": os.uname().machine, "skipped": skipped,
-            "values": {k: round(v, 5) for k, v in values.items() if math.isfinite(v) and v >= 0}}
+            raw = json.loads(output.read_text(encoding='utf-8'))
+        except (ValueError, RecursionError) as exc:
+            raise ValueError('HQ 报告不是有效 JSON') from exc
+        report = hq_report(raw)
+        missing = [k for k in ('cpu', 'memory', 'disk') if report['Benchmark'].get(k) is None]
+        return {'kind': 'hardware-quality', 'state': 'partial' if missing else 'ok', 'report': report,
+                'diagnostic': '缺少分项：' + ', '.join(missing) if missing else ''}

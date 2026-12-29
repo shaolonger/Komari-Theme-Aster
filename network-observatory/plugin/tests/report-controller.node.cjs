@@ -1489,240 +1489,124 @@ test("Stance reports keep full admin details, redact public projections and bind
   } finally { f.close(); }
 });
 
-test("performance is opt-in, worker-scoped, idempotent and private by default",async()=>{
+const hqPlan = () => ({name:"HQ",mode:"standard",clients:[A],groups:[],enabled:true,scheduled:true,
+  timeoutMinutes:120,timing:{type:"rules",rules:[{type:"every-days",days:30,time:"04:00",timezone:"Asia/Shanghai",startDate:"2026-01-01"}]}});
+const hp=v2+"/performance", workerHQ=v2+"/workers/node/"+A;
+const signalHQ=(f,features=["hardware-quality"])=>f.invoke("POST",workerHQ+"/heartbeat",{version:"1.24.0",features},false,true);
+const saveHQ=(f,config,revision=0)=>f.invoke("PUT",hp+"/settings",{revision,config:{plans:[hqPlan()],enabled:true,display:true,...config}});
+const pollHQ=async f=>(await f.invoke("GET",workerHQ+"/poll",{},false,true)).body.task;
+const runHQ=(f,plan,nodes=[A])=>f.invoke("POST",hp+"/run",{planId:plan.id,nodes,revision:1});
+
+test("HQ dispatch is independent, persisted, owner bound, replay-safe and public only by explicit choice",async()=>{
   const f=await fixture(undefined,[A,B],undefined,[A]);
-  const perf=v2+"/performance", worker=v2+"/workers/node/"+A;
-  const send=(suffix,body)=>f.invoke("POST",worker+suffix,body,false,true);
-  const poll=()=>f.invoke("GET",worker+"/poll",{},false,true);
   try{
-    const initial=(await f.invoke("GET",perf+"/settings")).body;
-    assert.equal(initial.config.enabled,false);
-    assert.equal((await f.invoke("GET",perf+"/settings",{},false)).status,403);
-    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).status,400);
-    assert.equal((await f.invoke("POST",perf+"/reference",{},false)).status,403);
-    const config={...initial.config,enabled:true,display:true,expanded:true,nodes:[A,B],light:[A],scheduled:true,modules:["cpu","ram","net","disk"]};
-    const save=revision=>f.invoke("PUT",perf+"/settings",{revision,config});
-    assert.equal((await save(0)).status,400);
-    config.diskAccepted=config.linkAccepted=true;
-    config.bandwidth={[A]:{down:-1}};
-    assert.equal((await save(0)).status,400);
-    config.bandwidth={[A]:{down:100,up:50},[B]:{down:10}};
-    config.standardDisk=true;
-    assert.equal((await save(0)).status,200);
-    assert.equal((await save(0)).status,400);
-    assert.equal((await f.invoke("GET",v3+"/public/routes",{},false)).body.performance,undefined);
-    assert.deepEqual((await f.invoke("GET",v3+"/home-routes")).body.performance,{nodes:[A,B],expanded:true});
-    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).body.queued,1);
-    assert.equal((await poll()).body.task,null);
-    const beat=()=>send("/heartbeat",{features:["performance-v1","performance-v2"],tools:[],version:"1.21.0"});
-    await beat();
-    const task=(await poll()).body.task;
-    assert.equal(task.operation,"performance");
-    assert.equal(task.options.profile,"light");
-    assert.equal(task.options.standardCpu,true);
-    assert.equal(task.options.standardDisk,undefined);
-    assert.equal((await poll()).body.task,null);
-    assert.ok((await beat()).body.activeJobIds.includes(task.id));
-    assert.equal((await send("/performance-link",{id:task.id,mode:"down"})).status,409);
-    assert.ok(!task.options.modules.includes("net"));
-    const data={kind:"performance",state:"partial",profile:"light",memory:256,threads:1,arch:"aarch64",cores:1,
-      values:{gzip1:75,single:125,multi:125,copy:1.25,steal:0},skipped:["disk:space"]};
-    const body={id:task.id,data};
-    assert.equal((await f.invoke("POST",worker+"/result",body,false,false)).status,401);
-    assert.equal((await f.invoke("POST",v2+"/workers/node/"+B+"/result",body,false,true)).status,409);
-    assert.equal((await send("/result",{id:task.id,data:{...data,values:{single:-1}}})).status,400);
-    assert.equal((await send("/result",body)).status,200);
-    assert.equal((await send("/result",body)).body.replay,true);
-    const overview=(await f.invoke("GET",perf+"?days=7")).body;
-    assert.equal(overview.nodes[A].metrics.steal.mid,0);
-    assert.equal(overview.nodes[A].bandwidth,undefined);
-    assert.equal(overview.nodes[A].metrics.single.count,1);
-    assert.ok(overview.nodes[A].ranks.gzip1.total>2500);
-    assert.equal(overview.nodes[A].ranks.single,undefined);
-    assert.equal((await f.invoke("GET",v2+"/public/performance/ladder",{},false)).status,404);
-    const history=(await f.invoke("GET",perf+"/"+A+"/history")).body;
-    assert.equal(history.distributions.gzip1.bins.reduce((a,b)=>a+b),overview.nodes[A].ranks.gzip1.total);
-    assert.equal((await f.invoke("GET",perf+"/"+A+"/history")).body.series.copy.points[0].v,1.25);
-    assert.deepEqual((await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes,{});
-    config.publish=true;
-    assert.equal((await save(1)).status,200);
-    assert.deepEqual(Object.keys((await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes),[A]);
-    assert.equal((await f.invoke("GET",v2+"/public/performance/"+B+"/history",{},false)).status,404);
-    assert.equal((await f.invoke("GET",v2+"/public/performance/"+A+"/history",{},false)).body.last,undefined);
-    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).body.queued,0);
-    config.network="speed";config.modules=["net"];
-    await save(2);
-    assert.equal((await f.invoke("POST",perf+"/run",{nodes:[A]})).status,400);
-    const current=f.c.read();
-    const sample={id:crypto.randomUUID(),completedAt:new Date().toISOString(),nodeUuid:A,operation:"public-speed",
-      options:{family:"4",city:"北京",carrier:"电信",endpoint:{id:"endpoint"}},
-      data:{state:"ok",runs:[{streams:1,vpsDirection:"download",state:"ok",bitsPerSecond:52100000}]}};
-    f.c.measurements.observe(current,sample);
-    f.c.measurements.observe(current,{...sample,options:{...sample.options,city:"上海"}});
-    const metrics=(await f.invoke("GET",perf+"?days=30")).body.nodes[A].metrics;
-    assert.equal(metrics.down,undefined);
-    assert.equal(metrics.single,undefined);
-    const again=await fixture(f.root,[A,B],undefined,[A]);
-    assert.equal((await again.invoke("GET",perf)).body.nodes[A].metrics.down,undefined);
-  }finally{f.close();}
-});
-
-test("v3 benchmark selections round-trip through heartbeat, lease, summary and history",async()=>{
-  const f=await fixture(undefined,[A,B],undefined,[A]);
-  const perf=v2+"/performance", worker=v2+"/workers/node/"+A;
-  const send=(suffix,body)=>f.invoke("POST",worker+suffix,body,false,true);
-  try {
-    await send("/heartbeat",{features:["performance-v1","performance-v2","performance-v3"],tools:["bw_mem","fio"],version:"1.22.0"});
-    const initial=(await f.invoke("GET",perf+"/settings")).body;
-    assert.deepEqual(initial.nodes.find(n=>n.uuid===A).benchmarks,["bw_mem","fio"]);
-    assert.equal(initial.config.standardDisk,false);
-    const config={...initial.config,enabled:true,publish:true,modules:["cpu","ram","disk","net"],
-      nodes:[A,B],standardMemory:true,standardDisk:true,diskAccepted:true,network:"speed",
-      bandwidth:{[A]:{down:200},[B]:{up:55}}};
-    assert.equal((await f.invoke("PUT",perf+"/settings",{revision:0,config})).status,200);
-    await f.invoke("POST",perf+"/run",{nodes:[A]});
-    const task=(await f.invoke("GET",worker+"/poll",{},false,true)).body.task;
-    assert.equal(task.options.standardMemory,true);
-    assert.equal(task.options.standardDisk,true);
-    assert.equal(task.options.extended,false);
-    assert.deepEqual(task.options.modules,["cpu","ram","disk"]);
-    const data={kind:"performance",state:"ok",profile:"standard",cores:2,threads:2,arch:"x86_64",memory:2048,
-      fioVersion:"fio-3.33",values:{bw64:12.7,fio4k:9012}};
-    assert.equal((await send("/result",{id:task.id,data})).status,200);
-    const all=(await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes;
-    assert.deepEqual(Object.keys(all),[A]);
-    assert.equal(all[A].bandwidth,undefined);
-    assert.ok(all[A].ranks.bw64.total>0);
-    assert.equal(all[A].ranks.fio4k.estimated,true);
-    const hist=(await f.invoke("GET",perf+"/"+A+"/history")).body;
-    assert.equal(hist.distributions.fio4k.bins.reduce((a,b)=>a+b),all[A].ranks.fio4k.total);
-  } finally {f.close();}
-});
-
-test("performance leases gate ranked IO, keep versions and core counts separate and migrate legacy memory opt-ins",()=>{
-  const {validateSample,summarize,config,defaults}=require("../src/performance.js");
-  const options={...defaults,extended:true};
-  delete options.standardMemory;
-  assert.equal(config(options,[]).standardMemory,true);
-  assert.equal(config({...options,standardMemory:false},[]).standardMemory,false);
-  const now=Date.now(),lease={at:now,modules:["disk","ram"],standardDisk:true,standardMemory:true};
-  const data={kind:"performance",state:"ok",profile:"standard",cores:2,threads:2,arch:"aarch64",memory:2048,
-    fioVersion:"fio-3.33",values:{bw64:12.7,fio4k:9012,randRead:35000}};
-  assert.throws(()=>validateSample(data,{...lease,standardDisk:false}));
-  assert.throws(()=>validateSample({...data,profile:"light"},lease));
-  assert.throws(()=>validateSample({...data,cores:8},lease));
-  assert.throws(()=>validateSample({...data,fioVersion:"other"},lease));
-  const row=validateSample(data,lease);
-  const previous=validateSample({...data,fioVersion:"fio-3.43",cores:3,threads:3},{...lease,at:now-30000});
-  const result=summarize([row,previous],{...defaults,modules:["disk","ram"]},now,7).summary;
-  assert.equal(result.fio4k.count,1);
-  assert.equal(result.bw64.count,1);
-  assert.equal(result.randRead.count,2);
-});
-
-test("performance splits windows in the configured timezone and excludes obsolete samples",()=>{
-  const {summarize,defaults}=require("../src/performance.js");
-  const now=Date.parse("2026-01-02T14:00:00Z");
-  const row=(hours,value,profile="light")=>({at:now-hours*3600000,profile,cores:2,threads:1,arch:"x86_64",values:{multi:value}});
-  const rows=[row(0,40),row(1,60),row(2,300,"standard"),row(12,100),row(204,200)];
-  const sample=days=>summarize(rows,defaults,now,days).summary.multi;
-  assert.deepEqual([sample(7).day,sample(7).peak,sample(7).mid,sample(7).count],[100,50,60,3]);
-  assert.equal(sample(30).day,150);
-});
-
-test("performance daily slots run once and CPU references require an exact model", async () => {
-  const f=await fixture(undefined,[A,B],undefined,[A]);
-  const worker=v2+"/workers/node/"+A, perf=v2+"/performance";
-  try {
-    const s=f.c.read();
-    s.inventory.find(n=>n.uuid===A).cpuModel="AMD EPYC 9R14 96-Core Processor";
-    s.inventory.find(n=>n.uuid===B).cpuModel="AMD EPYC 9R14 X";
-    const config={...(await f.invoke("GET",perf+"/settings")).body.config,enabled:true,
-      publish:true,scheduled:true,nodes:[A,B],times:["10:00","21:00"]};
-    assert.equal((await f.invoke("PUT",perf+"/settings",{revision:0,config})).status,200);
-    const info=(await f.invoke("POST",perf+"/reference")).body;
-    assert.match(info.error,/503/);
-    assert.ok(info.count>40);
-    const scores=(await f.invoke("GET",perf)).body.nodes;
-    assert.ok(scores[A].reference.rank>=1);
-    const list=(await f.invoke("GET",perf+"/ladder?metric=model")).body;
-    assert.equal(list.items[scores[A].reference.rank-1].name,"AMD EPYC 9R14");
-    assert.equal((await f.invoke("GET",perf+"/ladder?metric=bogus")).status,400);
-    assert.equal(scores[B].reference,undefined);
-    assert.ok((await f.invoke("GET",perf+"/"+A+"/history")).body.neighbors.length>=3);
-    assert.equal((await f.invoke("GET",v2+"/public/performance/"+A+"/history",{},false)).body.neighbors,undefined);
-    await f.invoke("POST",worker+"/heartbeat",{features:["performance-v1"],version:"1.20.0"},false,true);
-    const poll=async()=>(await f.invoke("GET",worker+"/poll",{},false,true)).body.task;
-    const task=f.c.read().perf.tasks[A];
-    assert.ok(task.due>Date.now());
-    task.due=Date.now()-700000;
-    assert.equal(await poll(),null);
-    assert.ok(task.due>Date.now());
-    task.due=Date.now()-100;
-    assert.equal((await poll()).operation,"performance");
-    assert.ok(task.due>Date.now());
-    assert.equal(await poll(),null);
-  } finally { f.close(); }
-});
-
-test("HQ reuses the most recent scored round and limits guest fields to selected public VPS", async()=>{
-  const f=await fixture(undefined,[A,B],undefined,[A]);
-  const perf=v2+"/performance";
-  try {
-    const initial=(await f.invoke("GET",perf+"/settings")).body;
-    const config={...initial.config,enabled:true,modules:[],nodes:[A,B],hq:true};
-    assert.equal((await f.invoke("PUT",perf+"/settings",{revision:0,config})).status,200);
+    await signalHQ(f);
+    assert.equal(await pollHQ(f),null);
+    const saved=await saveHQ(f,{plans:[{...hqPlan(),clients:[A,B]}]});
+    assert.equal(saved.status,200,JSON.stringify(saved.body));
+    assert.ok(saved.body.nodes.find(n=>n.uuid===A).missing.includes("geekbench5"));
+    const plan=saved.body.config.plans[0];
+    assert.equal((await runHQ(f,plan)).body.queued,1);
+    assert.equal((await runHQ(f,plan)).body.queued,0);
+    const task=await pollHQ(f);
+    assert.equal(task.operation,"hardware-quality");
+    assert.deepEqual(task.options,{mode:"standard",timeoutMinutes:120});
+    assert.equal(await pollHQ(f),null);
     const raw={Head:{IP:"sensitive",Version:"v2026-12-12"},CPU:{model:"sensitive",benchmarks:{geekbench5:{single:531,multi:516}}},
       Benchmark:{total:16557,cpu:7416,gpu:null,disk:1237,memory:7904,total_pct:1.1,cpu_pct:0,disk_pct:102},
       Disk:{benchmarks:{fio:{randread:{"4K_q1":{iops:168,bw:673}}}}},Memory:{benchmarks:{latency_ns:228}}};
-    const item={nodeUuid:A,id:crypto.randomUUID(),roundId:crypto.randomUUID(),completedAt:new Date().toISOString(),options:{checks:["hardware_quality"]},
-      data:{kind:"nodequality-full",state:"partial",sections:{"hardware_quality.json":JSON.stringify(raw)}}};
-    const insert = x=>f.c.measurements.observe(f.c.read(),x);
-    insert(item); insert(item);
-    insert({...item,id:crypto.randomUUID(),options:{hardwareMode:"fast"}});
-    insert({...item,id:crypto.randomUUID(),data:{...item.data,sections:{"hardware_quality.json":"{"}}});
-    insert({...item,id:crypto.randomUUID(),data:{...item.data,state:"failed"}});
-    const hq=(await f.invoke("GET",perf)).body.nodes[A].hq;
-    assert.deepEqual([hq.scores.total,hq.pct.total,hq.pct.cpu,hq.pct.disk,hq.scores.gpu,hq.single,hq.iops,hq.latency],[16557,1.1,0,undefined,undefined,531,168,228]);
-    assert.equal(JSON.stringify(hq).includes("sensitive"),false);
-    assert.deepEqual((await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes,{});
-    config.publish=true;
-    await f.invoke("PUT",perf+"/settings",{revision:1,config});
-    const history=(await f.invoke("GET",v2+"/public/performance/"+A+"/history",{},false)).body;
+    const body={id:task.id,data:{kind:"hardware-quality",state:"partial",report:raw}};
+    const result=b=>f.invoke("POST",workerHQ+"/result",b,false,true);
+    assert.equal((await result({...body,id:crypto.randomUUID()})).status,409);
+    assert.equal((await result(body)).status,200);
+    assert.equal((await result(body)).body.replay,true);
+    const h=(await f.invoke("GET",hp)).body.nodes[A].hq;
+    assert.deepEqual([h.scores.total,h.pct.total,h.pct.cpu,h.pct.disk,h.scores.gpu,h.single,h.iops,h.latency],[16557,1.1,0,undefined,undefined,531,168,228]);
+    assert.equal(JSON.stringify(h).includes('sensitive'),false);
+    const guest=v2+"/public/performance";
+    assert.deepEqual((await f.invoke("GET",guest,{},false)).body.nodes,{});
+    await saveHQ(f,{...saved.body.config,publish:true},1);
+    const reopened=await fixture(f.root,[A,B],undefined,[A]);
+    const history=(await reopened.invoke("GET",guest+"/"+A+"/history",{},false)).body;
+    assert.equal(history.source,"hardware-quality");
     assert.equal(history.hq.length,1);
     assert.equal(history.hq[0].io[0][0],673);
     assert.equal(JSON.stringify(history).includes("sensitive"),false);
-    assert.equal((await f.invoke("GET",perf+"/"+A+"/history")).body.hq[0].model,"sensitive");
-    assert.equal((await f.invoke("GET",v2+"/public/performance/"+B+"/history",{},false)).status,404);
-    f.c.measurements.forget(A,item.roundId);
-    assert.equal((await f.invoke("GET",perf)).body.nodes[A].hq,undefined);
-    assert.deepEqual((await f.invoke("GET",perf+"/"+A+"/history")).body.hq,[]);
-  } finally { f.close(); }
+    assert.equal((await reopened.invoke("GET",hp+"/"+A+"/history")).body.hq[0].model,"sensitive");
+    assert.equal((await reopened.invoke("GET",guest+"/"+B+"/history",{},false)).status,404);
+  } finally{f.close();}
 });
 
-test("hardware-only plan delivers an HQ score via worker poll, survives restart and follows deletion",async()=>{
+test("HQ does not inherit legacy local schedules or dispatch to an old worker",async()=>{
   const f=await fixture();
+  try{
+    await signalHQ(f,["performance-v3"]);
+    const file=path.join(f.root,"native-state.json");
+    const s=f.c.read();
+    s.perf={config:{enabled:true,modules:["cpu"],publish:true,nodes:[A]},tasks:{[A]:{due:1,manual:Date.now()+12345}}};
+    writeNativeState(file,s);
+    const restarted=await fixture(f.root);
+    assert.equal(restarted.c.read().perf,undefined);
+    assert.equal(await pollHQ(restarted),null);
+    assert.equal(await pollHQ(f),null);
+    const settings=(await f.invoke("GET",hp+"/settings")).body;
+    assert.deepEqual(settings.config.plans,[]);
+    assert.equal(settings.config.enabled,false);
+    assert.equal((await f.invoke("PUT",hp+"/settings",{revision:0,config:{modules:["cpu"]}})).status,400);
+    const saved=await saveHQ(f,{});
+    assert.equal((await runHQ(f,saved.body.config.plans[0])).body.queued,0);
+    assert.equal(await pollHQ(f),null);
+    assert.equal((await f.invoke("GET",hp+"/settings",{},false)).status,403);
+  } finally{f.close();}
+});
+
+test("HQ schedule coalesces triggers, rejects unselected workers and refuses invalid settings",async()=>{
+  const f=await fixture();
+  try{
+    await signalHQ(f);
+    for(const bad of [{mode:"fast"},{timeoutMinutes:0},{clients:[B]},{timing:{type:"rules",rules:[]}}])
+      assert.equal((await saveHQ(f,{plans:[{...hqPlan(),...bad}]})).status,400);
+    const saved=await saveHQ(f,{plans:[hqPlan(),hqPlan()]});
+    const [a,b]=saved.body.config.plans;
+    assert.equal((await runHQ(f,a,[B])).status,400);
+    const t=f.c.read().perf.tasks[A];
+    assert.equal(t.due[a.id],t.due[b.id]);
+    const original=Date.now;
+    let task;
+    try {
+      const now=t.due[a.id]+100; Date.now=()=>now;
+      await signalHQ(f);
+      task=await pollHQ(f);
+      assert.ok(Object.values(f.c.read().perf.tasks[A].due).every(x=>x>Date.now()));
+    } finally {Date.now=original;}
+    assert.equal(task.operation,"hardware-quality");
+    assert.ok(Object.values(t.due).every(x=>x>Date.now()));
+    const body={id:task.id,data:{kind:"hardware-quality",state:"failed",diagnostic:"内存不足"}};
+    assert.equal((await f.invoke("POST",workerHQ+"/result",body,false,true)).status,200);
+    assert.equal((await f.invoke("GET",hp+"/settings")).body.nodes[0].last.diagnostic,"内存不足");
+    assert.equal((await f.invoke("GET",hp)).body.nodes[A].hq,undefined);
+    assert.equal(await pollHQ(f),null);
+  } finally{f.close();}
+});
+
+test("HQ preserves queued work on display edits and cancels on disable even after a VPS is removed",async()=>{
+  const f=await fixture(undefined,[A,B]);
   try {
-    const perf=v2+"/performance";
-    const {config}= (await f.invoke("GET",perf+"/settings")).body;
-    Object.assign(config,{enabled:true,hq:true,nodes:[A],modules:[]});
-    assert.equal((await f.invoke("PUT",perf+"/settings",{config,revision:0})).status,200);
-    const worker=v2+"/workers/node/"+A;
-    await f.invoke("POST",worker+"/heartbeat",{version:"1.23.0",tools:[],features:["report-v3","nodequality-full"]},false,true);
-    const module={module:"nodequality-full",family:"auto",checks:["hardware_quality"],hardwareMode:"standard",networkMode:"standard",timeoutMinutes:120,
-      timing:{type:"rules",rules:[{type:"every-days",days:30,time:"04:00",timezone:"Asia/Shanghai",startDate:"2026-01-01"}]}};
-    const saved=await f.invoke("POST",v3+"/suites",{revision:0,clients:[A],modules:[module]});
-    assert.equal(saved.status,200,JSON.stringify(saved.body));
-    const started=await f.invoke("POST",v3+"/suites/"+saved.body.suite.id+"/run");
-    const task=(await f.invoke("GET",worker+"/poll",{},false,true)).body.task;
-    assert.deepEqual(task.options.checks,["hardware_quality"]);
-    const data={kind:"nodequality-full",state:"ok",checks:task.options.checks,exitCode:0,sections:{
-      "hardware_quality.json":JSON.stringify({Benchmark:{total:17100,cpu:7300,memory:8100,disk:1200,gpu:500}})}};
-    assert.equal((await f.invoke("POST",worker+"/result",{id:task.id,data},false,true)).status,200);
-    assert.equal((await f.invoke("GET",perf)).body.nodes[A].hq.scores.total,17100);
-    const reopened=await fixture(f.root);
-    assert.equal((await reopened.invoke("GET",perf)).body.nodes[A].hq.scores.gpu,500);
-    assert.equal((await reopened.invoke("DELETE",v3+"/nodes/"+A+"/rounds/"+started.body.rounds[0])).status,200);
-    assert.equal((await reopened.invoke("GET",perf)).body.nodes[A].hq,undefined);
+    await signalHQ(f);
+    const saved=await saveHQ(f,{plans:[{...hqPlan(),clients:[A,B]}]});
+    const plan=saved.body.config.plans[0];
+    assert.equal((await runHQ(f,plan)).body.queued,1);
+    const next=saved.body.nodes.find(n=>n.uuid===A).nextAt;
+    const edited=await saveHQ(f,{...saved.body.config,display:false},1);
+    const node=edited.body.nodes.find(n=>n.uuid===A);
+    assert.equal(node.phase,"queued");
+    assert.equal(node.nextAt,next);
+    const task=await pollHQ(f);
+    assert.ok((await signalHQ(f)).body.activeJobIds.includes(task.id));
+    const reopened=await fixture(f.root,[A]);
+    const disabled=await saveHQ(reopened,{...edited.body.config,enabled:false},2);
+    assert.equal(disabled.status,200);
+    assert.equal((await signalHQ(reopened)).body.activeJobIds.includes(task.id),false);
+    assert.equal(await pollHQ(reopened),null);
   } finally { f.close(); }
 });

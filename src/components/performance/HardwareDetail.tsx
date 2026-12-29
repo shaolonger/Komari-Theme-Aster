@@ -104,8 +104,15 @@ export function HardwareDetail({
           ))}
         </div>
         <small>
-          综合分与分位沿用 HardwareQuality 报告。缺测项不补零，GB5
-          单核和多核为独立实测值。
+          综合分与分位来自{" "}
+          <a
+            href="https://github.com/xykt/HardwareQuality"
+            target="_blank"
+            rel="noreferrer"
+          >
+            https://github.com/xykt/HardwareQuality
+          </a>
+          。缺测项不补零，GB5 单核和多核为独立实测值。
         </small>
         <div className="pf-row">
           <h3>

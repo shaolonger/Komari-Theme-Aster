@@ -22,34 +22,6 @@
 .perf-card footer a {
   color: var(--crystal-blue);
 }
-.perf-card .crystal-family-tabs {
-  margin-left: auto;
-  width: auto;
-}
-.perf-card .crystal-family-tabs button {
-  padding-inline: 0.65em;
-  white-space: nowrap;
-  flex: auto;
-}
-.perf-card .pf-model {
-  display: flex;
-  align-items: center;
-  gap: 0.65em;
-  margin-bottom: var(--crystal-gap);
-  background: color-mix(in srgb, var(--crystal-blue) 6%, transparent);
-  padding: 0.36em 0.64em;
-  border-radius: 0.55em;
-}
-.pf-model span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  flex: 1;
-}
-.pf-model b {
-  color: var(--crystal-blue);
-  white-space: nowrap;
-}
 .perf-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -117,43 +89,6 @@
 }
 [data-appearance="dark"] [data-perf="gpu"] {
   --hue: #55e4be;
-}
-.perf-card .perf-tiles [data-tone] {
-  color: var(--rank-ink, var(--hue));
-  background: color-mix(in srgb, var(--rank-ink, var(--hue)) 11%, transparent);
-}
-.perf-card [data-tone="best"] {
-  --rank-ink: #08652d;
-}
-.perf-card [data-tone="great"] {
-  --rank-ink: #08783c;
-}
-.perf-card [data-tone="good"] {
-  --rank-ink: var(--crystal-blue);
-}
-.perf-card [data-tone="mid"] {
-  --rank-ink: #7844bd;
-}
-.perf-card [data-tone="fair"] {
-  --rank-ink: #a95008;
-}
-.perf-card [data-tone="low"] {
-  --rank-ink: #c93040;
-}
-[data-appearance="dark"] .perf-card [data-tone="best"] {
-  --rank-ink: #71ff92;
-}
-[data-appearance="dark"] .perf-card [data-tone="great"] {
-  --rank-ink: #72e3ae;
-}
-[data-appearance="dark"] .perf-card [data-tone="mid"] {
-  --rank-ink: #d2aaff;
-}
-[data-appearance="dark"] .perf-card [data-tone="fair"] {
-  --rank-ink: #ffbf70;
-}
-[data-appearance="dark"] .perf-card [data-tone="low"] {
-  --rank-ink: #ff909a;
 }
 .perf-tiles a {
   min-width: 0;

@@ -89,7 +89,7 @@ class HardwareTests(unittest.TestCase):
     def test_low_memory(self):
         with tempfile.TemporaryDirectory() as temp, patch('native.performance_capacity', return_value=(256,128,1)), patch.object(nq.shutil, 'which', return_value='tool'), patch.object(nq.common, '_download') as download:
             result=nq.run({'checks':['hardware_quality']}, temp)
-            self.assertIn('轻量', result['diagnostic'])
+            self.assertIn('跳过 HQ', result['diagnostic'])
             download.assert_not_called()
 
 

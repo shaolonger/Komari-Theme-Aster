@@ -140,7 +140,7 @@ def run(options, artifact_dir, cancelled=lambda: False):
         from native import performance_capacity
         total, available, cores = performance_capacity()
         if total < 768 or available < 512:
-            skipped = '跳过 HQ，需至少 768 MiB 内存及 512 MiB 可用内存，建议改用轻量实测'
+            skipped = '跳过 HQ，需至少 768 MiB 内存及 512 MiB 可用内存，请释放资源后重试'
         elif hasattr(os, 'getloadavg') and os.getloadavg()[0] > 1.5 * max(cores, os.cpu_count() or 1):
             skipped = '当前负载过高，已跳过 HQ 检测'
         if skipped:

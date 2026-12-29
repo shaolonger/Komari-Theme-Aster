@@ -94,7 +94,7 @@ export function MeasurementPointsPanel({
       setConfirm(null);
     }, registered ? "新凭证已生成，旧凭证已失效；请在对应 VPS 写入新密钥" : "接入凭证已生成，请在对应 VPS 执行安装命令并输入密钥");
   }
-  const featureNames: Record<string, string> = { "performance-v1": "基础性能", "performance-v2": "单核与内存基准", "performance-v3": "独立内存与磁盘基准", "stance-ip": "Stance IP 质量与解锁", "report-v3": "成组报告", "latency-samples": "延迟采样", "full-mtr": "逐跳路由", "speed-intervals": "测速分段", "http-speed": "HTTP 测速", "tcp-quality": "TCP 质量", "public-speed": "公共测速", "tcpquality-full": "TcpQuality 完整检测", "nodequality-full": "NodeQuality 完整检测", "ip-quality": "IP 质量检测", "media-unlock": "流媒体和 AI 解锁检测" };
+  const featureNames: Record<string, string> = { "hardware-quality": "HardwareQuality 硬件检测", "stance-ip": "Stance IP 质量与解锁", "report-v3": "成组报告", "latency-samples": "延迟采样", "full-mtr": "逐跳路由", "speed-intervals": "测速分段", "http-speed": "HTTP 测速", "tcp-quality": "TCP 质量", "public-speed": "公共测速", "tcpquality-full": "TcpQuality 完整检测", "nodequality-full": "NodeQuality 完整检测", "ip-quality": "IP 质量检测", "media-unlock": "流媒体和 AI 解锁检测" };
   function selectNode(next: string) {
     setUuid(next);
     setAddress(null);

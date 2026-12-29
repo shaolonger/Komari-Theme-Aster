@@ -86,36 +86,9 @@ function ranked(items) {
   });
   return items;
 }
-// Scores are sorted descending. Keep both bounds so ties count neither as
-// faster instances nor as instances strictly outperformed by this VPS.
-function placement(list, score) {
-  if (!list.length || !Number.isFinite(score) || score <= 0) return;
-  let lo = 0,
-    hi = list.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (list[mid].score > score) lo = mid + 1;
-    else hi = mid;
-  }
-  const ahead = lo;
-  hi = list.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (list[mid].score >= score) lo = mid + 1;
-    else hi = mid;
-  }
-  return {
-    ahead,
-    below: list.length - lo,
-    total: list.length,
-    // Retain top for themes up to 1.51.0.
-    top: Math.min(100, Math.max(1, Math.ceil((100 * ahead) / list.length))),
-  };
-}
 function indexData(data) {
   const { rows, models, date, commit } = data;
-  const counts = {},
-    buckets = models.map(() => []);
+  const buckets = models.map(() => []);
   for (const row of rows) {
     if (row[1] >= 0 && row[2]) buckets[row[1]].push(row[2]);
   }
@@ -140,64 +113,14 @@ function indexData(data) {
     commit,
     count: modelList.length,
     instances: rows.length,
-    counts,
   };
-  const boards = new Map([["model", modelList]]);
-  function list(key) {
-    const col = columns.indexOf(key) + 2;
-    if (!boards.has(key) && col >= 2) {
-      boards.set(
-        key,
-        ranked(
-          rows
-            .filter((r) => r[col] > 0)
-            .map((r) => ({ name: r[0], model: models[r[1]], score: r[col] })),
-        ),
-      );
-    }
-    return boards.get(key);
-  }
   function model(name) {
     const i = lookup.get(normalize(name));
     if (i == null) return;
     const item = modelList[i];
     return { ...item, source: info.source, date, total: modelList.length };
   }
-  function neighbors(name) {
-    const i = lookup.get(normalize(name));
-    if (i == null) return;
-    return modelList
-      .slice(Math.max(0, i - 2), i + 3)
-      .map((v) => ({ ...v, model: v.name, current: v === modelList[i] }));
-  }
-  function compare(metrics) {
-    const ranks = {};
-    for (const key of columns) {
-      if (metrics[key]) {
-        const rank = placement(list(key), metrics[key].mid);
-        if (rank)
-          ranks[key] = key === "fio4k" ? { ...rank, estimated: true } : rank;
-      }
-    }
-    return ranks;
-  }
-  function distribution(key) {
-    const all = list(key);
-    if (!all?.length) return;
-    const max = all[0].score,
-      bins = Array(32).fill(0);
-    for (const { score } of all)
-      bins[Math.min(31, Math.floor((score / max) * 32))]++;
-    return { max, bins };
-  }
-  function stats() {
-    if (!counts.gzip1)
-      columns.forEach((k, i) => {
-        counts[k] = rows.reduce((n, r) => n + (r[i + 2] > 0 ? 1 : 0), 0);
-      });
-    return info;
-  }
-  return { data, model, neighbors, compare, distribution, stats, list };
+  return { data, model, stats: () => info, models: modelList };
 }
 async function download(fetcher, previous) {
   const controller = new AbortController(),
@@ -278,7 +201,7 @@ function createReference(directory, ctx) {
         )
           data = check(cached.data);
       } catch {
-        /* A damaged cache must not prevent local measurements. */
+        /* A damaged cache must not prevent using the bundled reference. */
       }
       live = indexData(data);
     }
@@ -364,7 +287,6 @@ module.exports = {
   createReference,
   normalize,
   check,
-  placement,
   indexData,
   download,
 };

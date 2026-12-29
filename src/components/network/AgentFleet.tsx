@@ -48,16 +48,8 @@ export function AgentFleet({
         : features.includes("report-v3")
           ? "网络报告"
           : "—";
-    const performance = features.includes("performance-v3")
-      ? "分项基准"
-      : features.includes("performance-v2")
-        ? "单核与内存"
-        : features.includes("performance-v1")
-          ? "基础实测"
-          : "—";
-    const tools = w?.tools
-      .filter((t) => t === "bw_mem" || t === "fio")
-      .join(" · ");
+    const performance = features.includes("hardware-quality") ? "HardwareQuality" : "—";
+    const tools = w?.tools.filter(t=>["sysbench","fio","geekbench5"].includes(t)).join(" · ");
     return { n, w, status, network, performance, tools, online };
   });
   const visible = rows.filter(

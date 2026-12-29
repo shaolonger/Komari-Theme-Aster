@@ -430,7 +430,7 @@ function roundStore(root, isMissingFile, clock = () => Date.now()) {
     const value = full || maintenance.receipt(jobId);
     return !!value && value.executor === executor && (!!full || clock() - value.at < 7 * DAY);
   }
-  function acceptLateFull(jobId, executor, data, onComplete) {
+  function acceptLateFull(jobId, executor, data) {
     if (!UUID.test(jobId || "")) return false;
     const receipt = read(path.join(base, "full-receipts", uuid(jobId) + ".json"), null);
     if (!receipt || receipt.executor !== executor || !FULL_MODULES.includes(receipt.operation)) return false;
@@ -447,7 +447,6 @@ function roundStore(root, isMissingFile, clock = () => Date.now()) {
     slot.state = updated.data.state; slot.metrics = metrics(updated.data); slot.completedAt = updated.completedAt; slot.lateAfterDeadline = true;
     round.completedAt = updated.completedAt;
     save(round);
-    onComplete?.(updated);
     return true;
   }
   function updateFullReportUrl(jobId, executor, data) {

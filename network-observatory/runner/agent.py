@@ -34,7 +34,7 @@ CONFIG_PATH = Path("/etc/aster-network-observatory/agent.json")
 SERVICE_NAME = "aster-network-observatory-agent.service"
 SERVICE_DIR = Path("/usr/local/libexec/aster-network-observatory")
 INIT_DIR = Path("/etc/init.d")
-RUNNER_VERSION = "1.23.0"
+RUNNER_VERSION = "1.24.0"
 RUN_INSTANCE = uuid.uuid4().hex
 POLL_SECONDS = 15
 REQUEST_TIMEOUT = 25
@@ -260,11 +260,8 @@ def heartbeat(config, stop):
             observations = {}
             tools = [x for x in ("curl", "nexttrace", "traceroute", "mtr", "iperf3", "openssl", "nping") if shutil.which(x)]
             if config.get("role", "node") == "node":
-                features.extend(("performance-v1", "performance-v2", "performance-v3"))
-                if native.bw_tool():
-                    tools.append("bw_mem")
-                if shutil.which("fio"):
-                    tools.append("fio")
+                features.append("hardware-quality")
+                tools.extend(tool for tool in native.HQ_TOOLS if tool not in tools and shutil.which(tool, path=native.HQ_PATH))
                 missing = native.missing_diagnostic_tools()
                 observations["missingDiagnosticTools"] = missing
                 if not missing:
@@ -362,29 +359,6 @@ def configure(server_url="", node_uuid="", probe_id=""):
     os.replace(temporary_path, config_target)
     service_name = enable_service(probe_id)
     print(f"已登记节点 {node_uuid} 并启动 {service_name}。")
-
-
-def performance_link(config, task_id, values):
-    """Small HTTP transfers to the already authenticated panel only."""
-    import base64
-    import statistics
-    samples = []
-    for mode in ("rtt", "rtt", "rtt", "down", "up"):
-        if native.cancelled():
-            return
-        body = {"id": task_id, "mode": mode}
-        if mode == "up":
-            body["payload"] = base64.b64encode(os.urandom(49152)).decode("ascii")
-        start = time.monotonic()
-        data = api_request(config, "performance-link", method="POST", body=body)
-        duration = time.monotonic() - start
-        if mode == "rtt":
-            samples.append(duration * 1000)
-        elif (len(data.get("payload", "")) if mode == "down" else data.get("bytes")) == 65536:
-            values[mode] = 65536 * 8 / duration / 1e6
-        if len(samples) == 3:
-            values["rtt"] = statistics.median(samples)
-            values["jitter"] = max(samples) - min(samples)
 
 
 def native_task(config, task, listeners):
@@ -642,9 +616,8 @@ def _native_task(config, task, listeners):
         raise ValueError("原生任务 ID 无效")
     task_id = task["id"]
     try:
-        if task.get("operation") == "performance" and config.get("role", "node") == "node":
-            data = native.performance(task["options"], outbox_dir(config),
-                                      lambda values: performance_link(config, task_id, values))
+        if task.get("operation") == "hardware-quality" and config.get("role", "node") == "node":
+            data = native.hardware_quality(task["options"], outbox_dir(config))
         elif task.get("operation") == "listen":
             options = task.get("options") or {}
             listener = native.Listener(options.get("port"), options.get("password"), options.get("peerScheme"))

@@ -23,19 +23,28 @@ export async function api<T>(
   if (!r.ok || !json)
     throw new Error(
       json?.error ||
-        "性能观测不可用，请确认已安装网络观测插件 v1.31.0 或更高版本",
+        "性能观测不可用，请确认已安装网络观测插件 v1.34.0 或更高版本",
     );
   return json;
 }
-export function usePerformance(days = 7) {
+async function hqData<T>(path: string, signal: AbortSignal) {
+  const result = await api<T & { source: string }>(
+    path,
+    "GET",
+    undefined,
+    signal,
+  );
+  if (result.source !== "hardware-quality")
+    throw new Error("独立 HQ 报告需要网络观测插件 1.34.0 或更高版本");
+  return result;
+}
+export function usePerformance() {
   const admin = useAuth().data?.logged_in === true;
   return useQuery({
-    queryKey: ["performance", admin, days],
+    queryKey: ["performance", admin, "hq"],
     queryFn: ({ signal }) =>
-      api<Overview>(
-        (admin ? "" : "public/") + "performance?days=" + days,
-        "GET",
-        undefined,
+      hqData<Overview>(
+        (admin ? "" : "public/") + "performance?source=hq",
         signal,
       ),
     staleTime: 60000,
@@ -48,13 +57,11 @@ export function useHistory(id: string) {
   return useQuery({
     queryKey: ["performance", admin, id, "history"],
     queryFn: ({ signal }) =>
-      api<History>(
+      hqData<History>(
         (admin ? "" : "public/") +
           "performance/" +
           encodeURIComponent(id) +
           "/history",
-        "GET",
-        undefined,
         signal,
       ),
     staleTime: 30000,

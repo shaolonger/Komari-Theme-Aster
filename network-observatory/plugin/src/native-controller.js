@@ -57,6 +57,8 @@ function registerNativeController(ctx) {
     if (!value || !Array.isArray(value.jobs))
       throw new Error("原生观测状态损坏；停止写入");
     delete value.policies;
+    // Retire obsolete performance settings and queued work on upgrade.
+    if (value.perf && value.perf.source !== "hardware-quality") delete value.perf;
     value.jobs = value.jobs.filter(job => job.roundId);
     return value;
   });
@@ -128,7 +130,7 @@ function registerNativeController(ctx) {
       }
     });
   }
-  const measurements = require("./performance.js").createPerformance(ctx, {route,auth,save});
+  const measurements = require("./performance.js").createPerformance(ctx, {route,save});
   function workerId(req) {
     const match = /\/workers\/(node|probe)\/([0-9a-f-]{36})\//i.exec(
       String(req.url),
@@ -491,7 +493,7 @@ function registerNativeController(ctx) {
                   "traceroute",
                   "mtr",
                   "iperf3",
-                  "openssl", "nping", "bw_mem", "fio",
+                  "openssl", "nping", "bash", "jq", "bc", "sysbench", "fio", "geekbench5",
                 ].includes(x),
               )
             : [],
@@ -506,7 +508,7 @@ function registerNativeController(ctx) {
                   "full-mtr",
                   "speed-intervals",
                   "http-speed", "public-speed", "tcp-quality", "tcpquality-full", "nodequality-full",
-                  ...(role === "node" ? [...DIAGNOSTICS, "performance-v1", "performance-v2", "performance-v3", "browser-check", "browser-ready", "stance-ip"] : []),
+                  ...(role === "node" ? [...DIAGNOSTICS, "hardware-quality", "browser-check", "browser-ready", "stance-ip"] : []),
                 ].includes(f),
               )
             : [],
@@ -735,7 +737,7 @@ function registerNativeController(ctx) {
         if (!w) return;
         const b = prepared || readBody(req),
           j = jobIndex(s).byId.get(b.id);
-        if (!j && b.data?.kind === "performance") return measurements.complete(s,w,b,res);
+        if (!j && b.data?.kind === "hardware-quality") return measurements.complete(s,w,b,res);
         if (!j) {
           if (["tcpquality-full", "nodequality-full"].includes(b.data?.kind)) {
             M.validateResult(b.data, b.data.kind);

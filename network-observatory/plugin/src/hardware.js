@@ -1,4 +1,4 @@
-// Project one NodeQuality measurement at a time. Never forward raw JSON, URLs,
+// Project one HardwareQuality measurement at a time. Never forward raw JSON, URLs,
 // IPs, device serials, or logs through the public performance endpoints.
 const path = require("path");
 const { UUID } = require("./model.js");
@@ -12,22 +12,15 @@ const label = (s) =>
   typeof s === "string" ? s.trim().slice(0, 96) : undefined;
 const flag = (v) => (typeof v === "boolean" ? v : undefined);
 function project(result) {
-  const { data, options, completedAt, id } = result;
+  const { data, mode, completedAt, id } = result;
   if (
-    data?.kind !== "nodequality-full" ||
-    !["partial", "ok"].includes(data.state) ||
-    options?.hardwareMode === "fast" ||
-    (options?.checks && !options.checks.includes("hardware_quality"))
+    data?.kind !== "hardware-quality" ||
+    !["partial", "ok"].includes(data.state)
   )
     return;
   const at = Date.parse(completedAt);
   if (!Number.isFinite(at) || at < Date.now() - retention) return;
-  let raw;
-  try {
-    raw = JSON.parse(data.sections["hardware_quality.json"]);
-  } catch {
-    return;
-  }
+  const raw = data.report;
   const b = raw?.Benchmark;
   if (!b || !numeric(b.total)) return;
   const scores = {},
@@ -65,7 +58,8 @@ function project(result) {
     iops: io[0][2],
     compute: numeric(gpu?.benchmarks?.geekbench5?.score),
     cores: numeric(cpu.topology?.cores),
-    mode: options?.hardwareMode === "deep" ? "deep" : "standard",
+    mode,
+    source: "https://github.com/xykt/HardwareQuality",
     version: /^v?[0-9.-]{1,24}$/.test(raw.Head?.Version)
       ? raw.Head.Version
       : undefined,
@@ -103,7 +97,7 @@ function project(result) {
       ? gb.url
       : undefined,
   };
-  return { id, roundId: result.roundId, summary, detail, info };
+  return { id, summary, detail, info };
 }
 function hardwareStore(directory, missing) {
   const files = new Map();
@@ -123,7 +117,7 @@ function hardwareStore(directory, missing) {
     if (!row) return;
     const target = file(result.nodeUuid),
       rows = target.read();
-    if (rows.some((v) => v.id === row.id)) return;
+    if (rows.some((v) => v.id === row.id)) return true;
     target.write(
       [row, ...rows.filter((v) => v.summary.at >= Date.now() - retention)]
         .sort((a, b) => b.summary.at - a.summary.at)
@@ -142,12 +136,6 @@ function hardwareStore(directory, missing) {
   return {
     record,
     history,
-    remove(uuid, roundId) {
-      const target = file(uuid);
-      const rows = target.read();
-      const keep = rows.filter((v) => v.roundId !== roundId);
-      if (keep.length < rows.length) target.write(keep);
-    },
     latest(uuid) {
       const s = file(uuid).read()[0]?.summary;
       if (s && s.at >= Date.now() - retention) return s;

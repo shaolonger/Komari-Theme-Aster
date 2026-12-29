@@ -1,76 +1,92 @@
-import { useState, lazy, Suspense } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useStudioNavigation } from "../settings/SettingsStudio";
-import { api } from "./api";
 import {
-  groups,
-  lastState,
-  type Result,
-  type Group,
-  type Bandwidth,
-  type Reference,
-} from "./metrics";
+  FullScheduleEditor,
+  todayInShanghai,
+} from "../network/FullScheduleEditor";
+import type { ReportTiming } from "@/services/reportObservatory";
+import { api } from "./api";
+import "@/styles/network-reports.css";
 import "./workspace.css";
 
-const Plans = lazy(() =>
-  import("../network/ReportPlanPanel").then((m) => ({
-    default: m.ReportPlanPanel,
-  })),
-);
-type Config = {
-  hq?: boolean;
+type Plan = {
+  id?: string;
+  name: string;
   enabled: boolean;
-  autoUpdate: boolean;
-  standardCpu: boolean;
-  extended: boolean;
-  standardMemory?: boolean;
-  standardDisk?: boolean;
-  bandwidth?: Record<string, Bandwidth>;
-  geekbench: boolean;
+  scheduled: boolean;
+  mode: "standard" | "deep";
+  timeoutMinutes: number;
+  timing: ReportTiming;
+  clients: string[];
+  groups: string[];
+};
+type Config = {
+  enabled: boolean;
   display: boolean;
   expanded: boolean;
   publish: boolean;
-  nodes: string[];
-  light: string[];
-  modules: Group[];
-  diskAccepted: boolean;
-  linkAccepted: boolean;
-  network: "panel" | "speed";
-  city: string;
-  carrier: string;
-  family: string;
-  scheduled: boolean;
-  times: string[];
-  timezone: string;
-  peakStart: number;
-  peakEnd: number;
+  autoUpdate: boolean;
+  plans: Plan[];
+};
+type Node = {
+  uuid: string;
+  name: string;
+  group: string;
+  ready: boolean;
+  missing?: string[];
+  online: boolean;
+  publicVisible: boolean;
+  phase: "running" | "queued" | "idle";
+  nextAt?: number;
+  last?: { at: number; diagnostic: string; state: string };
 };
 type Settings = {
-  revision: number;
+  source: string;
   config: Config;
+  revision: number;
   zones: string[];
-  nodes: {
-    uuid: string;
-    name: string;
-    group: string;
-    ready: boolean;
-    industry?: boolean;
-    benchmarks?: string[] | null;
-    publicVisible: boolean;
-    phase: "running" | "idle" | "queued";
-    last?: Result;
-  }[];
-  reference?: Reference;
+  nodes: Node[];
 };
-const swap = <T,>(items: T[], key: T) =>
-  items.includes(key) ? items.filter((x) => x !== key) : [...items, key];
-const path = "performance/settings";
 const cacheKey = ["performance-settings"];
+const path = "performance/settings";
+const fresh = (): Plan => ({
+  name: "HQ 硬件质量检测",
+  enabled: true,
+  scheduled: true,
+  mode: "standard",
+  timeoutMinutes: 120,
+  clients: [],
+  groups: [],
+  timing: {
+    type: "rules",
+    rules: [
+      {
+        type: "every-days",
+        days: 30,
+        time: "04:00",
+        timezone: "Asia/Shanghai",
+        startDate: todayInShanghai(),
+      },
+    ],
+  },
+});
+const contains = (p: Plan, n: Node) =>
+  p.clients.includes(n.uuid) || p.groups.includes(n.group);
+const toggle = (list: string[], k: string) =>
+  list.includes(k) ? list.filter((v) => v !== k) : [...list, k];
+function status(n: Node) {
+  if (n.phase === "running") return "检测中";
+  if (n.phase === "queued") return "排队中";
+  if (!n.online) return "离线";
+  if (!n.ready) return "请升级探测器";
+  if (n.missing?.length) return "缺少 " + n.missing.join("、");
+  return "已就绪";
+}
 export default function PerformanceSettings({ visible }: { visible: boolean }) {
-  const navigate = useStudioNavigation();
-  const [plans, showPlans] = useState(false);
-  const client = useQueryClient();
+  const navigate = useStudioNavigation(),
+    client = useQueryClient();
   const settings = useQuery({
     queryKey: cacheKey,
     queryFn: ({ signal }) => api<Settings>(path, "GET", undefined, signal),
@@ -78,500 +94,373 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
     refetchInterval: visible ? 30000 : false,
     retry: false,
   });
-  const [draft, edit] = useState<Pick<Settings, "revision" | "config">>();
-  const [query, search] = useState("");
-  const [busy, work] = useState(false);
-  const [message, say] = useState("");
+  const [draft, edit] = useState<Pick<Settings, "config" | "revision">>();
+  const [index, select] = useState(0),
+    [query, search] = useState(""),
+    [message, say] = useState(""),
+    [busy, work] = useState(false);
   const data = settings.data;
-  if (!data) return <p>{settings.error?.message || "正在读取设置…"}</p>;
+  if (!data) return <p>{settings.error?.message || "正在读取 HQ 设置…"}</p>;
+  if (data.source !== "hardware-quality")
+    return (
+      <p>
+        独立 HardwareQuality 检测需要网络观测插件 1.34.0
+        或以上版本，请先更新插件和探测器。
+      </p>
+    );
   const c = draft?.config ?? data.config;
-  const modern = c.bandwidth != null;
+  const update = (patch: Partial<Config>) => {
+    say("");
+    edit({
+      revision: draft?.revision ?? data.revision,
+      config: { ...c, ...patch },
+    });
+  };
+  const current = c.plans[index] ?? c.plans[0];
+  const change = (patch: Partial<Plan>) =>
+    update({
+      plans: c.plans.map((p) => (current === p ? { ...p, ...patch } : p)),
+    });
   const matches = data.nodes.filter((n) =>
     [n.name, n.group, n.uuid]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
-  const active = c.modules.some((m) => m in groups);
-  const configured = data.nodes.filter((n) => c.nodes.includes(n.uuid));
-  const update = (patch: Partial<Config>) =>
-    edit({
-      revision: draft?.revision ?? data.revision,
-      config: { ...c, ...patch },
-    });
-  async function submit(type: "save" | "run" | "reference", body: unknown) {
-    if (busy) return;
+  const groups = [...new Set(data.nodes.map((n) => n.group).filter(Boolean))];
+  const selected = current
+    ? data.nodes.filter((n) => contains(current, n))
+    : [];
+  async function submit(nodes?: string[]) {
+    if (!data || busy) return;
     work(true);
     say("");
     try {
       await client.cancelQueries({ queryKey: cacheKey });
-      if (type === "save") {
-        const result = await api<Settings>(path, "PUT", body);
-        client.setQueryData(cacheKey, result);
-        edit(undefined);
-        say("已保存性能观测设置");
-        await client.invalidateQueries({ queryKey: ["home-carrier-routes"] });
-      } else if (type === "run") {
-        const r = await api<{ queued: number }>(
-          "performance/run",
-          "POST",
-          body,
-        );
+      if (nodes) {
+        const r = await api<{ queued: number }>("performance/run", "POST", {
+          planId: current.id,
+          nodes,
+          revision: data.revision,
+        });
         say(
           "已排队 " +
             r.queued +
-            " 台，运行中或冷却中的节点自动跳过。队列有效期 10 分钟。",
+            " 台，未升级、已有任务或冷却中的节点会跳过。队列有效期 10 分钟。",
         );
+        await settings.refetch();
       } else {
-        const r = await api<Reference>("performance/reference", "POST", {});
-        say(
-          r.error
-            ? "更新失败，继续使用本地快照 · " + r.error
-            : "已检查最新快照 · " + r.date,
-        );
+        const result = await api<Settings>(path, "PUT", draft);
+        client.setQueryData(cacheKey, result);
+        edit(undefined);
+        say("HQ 设置与方案已保存。");
+        await client.invalidateQueries({ queryKey: ["home-carrier-routes"] });
       }
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ["performance"] }),
-        settings.refetch(),
-      ]);
+      await client.invalidateQueries({ queryKey: ["performance"] });
     } catch (e) {
       say(String(e));
     } finally {
       work(false);
     }
   }
-  function toggle(
-    k:
-      | "hq"
-      | "enabled"
-      | "autoUpdate"
-      | "standardCpu"
-      | "extended"
-      | "standardMemory"
-      | "standardDisk"
-      | "geekbench"
-      | "display"
-      | "expanded"
-      | "publish"
-      | "scheduled"
-      | "diskAccepted"
-      | "linkAccepted",
-    label: string,
-  ) {
-    return (
-      <label>
-        <input
-          type="checkbox"
-          checked={!!c[k]}
-          onChange={() => update({ [k]: !c[k] })}
-        />
-        {label}
-      </label>
-    );
-  }
-  function select(
-    k: "timezone" | "city" | "carrier" | "family",
-    options: string[],
-  ) {
-    return (
-      <select
-        aria-label={
-          {
-            timezone: "观测时区",
-            city: "测速地区",
-            carrier: "运营商",
-            family: "地址族",
-          }[k]
-        }
-        value={c[k]}
-        onChange={(e) => update({ [k]: e.target.value })}
-      >
-        {options.map((t) => (
-          <option key={t} value={t}>
-            {k === "family" ? "IPv" : ""}
-            {t}
-          </option>
-        ))}
-      </select>
-    );
-  }
+  const runnable = !draft && c.enabled && current?.enabled && current?.id;
+  const flags = [
+    ["enabled", "启用性能观测"],
+    ["display", "在首页卡片显示性能"],
+    ["expanded", "默认展开性能摘要"],
+    ["publish", "向访客公开方案中可见节点的 HQ 成绩"],
+  ] as const;
   return (
     <div className="pf pf-settings">
       <fieldset disabled={busy}>
-        <div className="pf-tools">
-          {toggle("enabled", "启用性能观测")}
-          {toggle("display", "在首页卡片显示性能")}
-          {toggle("expanded", "默认展开性能摘要")}
-          {toggle("publish", "向访客公开所选公开节点的实测与排名")}
-        </div>
         <div className="pf-row">
-          <p>
-            默认仅管理员可见。公开后访客可查看所选公开节点的成绩与趋势。HQ
-            需要插件 1.33.0 及以上。
-          </p>
-          <button type="button" onClick={() => navigate("agents")}>
-            管理探测器 →
-          </button>
-        </div>
-        <section>
-          <div className="pf-row">
-            <h3>硬件质量检测 · HQ</h3>
-            {c.hq != null && toggle("hq", "优先展示 NodeQuality 硬件报告")}
-          </div>
-          <p>
-            自动复用参与节点的标准或深度硬件成绩。最近 90
-            天内无有效评分时显示本机实测。可取消全部本机实测项目，仅展示 HQ。
-          </p>
-          <p>
-            已有硬件检测方案的节点无需重复创建。下方方案与网络观测共用，单独保存并执行。新方案默认每
-            30 天一次，需手动选择 VPS。
-          </p>
-          <p>
-            完整检测以 root 运行，消耗 CPU 和磁盘并向 NodeQuality
-            上传报告。探测器 1.23.0 在内存低于 768 MiB、可用内存不足 512
-            MiB、工作目录不足 1.5 GiB 或负载过高时跳过标准与深度测试。低配置 VPS
-            建议只用本机轻量实测。
-          </p>
           <div className="pf-tools">
-            <button
-              type="button"
-              aria-expanded={plans}
-              onClick={() => showPlans(!plans)}
-            >
-              {plans ? "收起方案" : "管理 HQ 检测方案"}
-            </button>
-          </div>
-          {plans && visible && (
-            <Suspense fallback={<p>正在读取方案…</p>}>
-              <Plans hardwareOnly />
-            </Suspense>
-          )}
-        </section>
-        <details>
-          <summary>补充参考 · Spare Cores</summary>
-          <div className="pf-row">
-            <h3>性能参考库 · Spare Cores</h3>
-            {data.reference?.commit && (
-              <button type="button" onClick={() => submit("reference", {})}>
-                立即检查更新
-              </button>
-            )}
-          </div>
-          {data.reference?.commit ? (
-            <>
-              <div className="pf-tools">
-                <b>{data.reference.count} 款 CPU</b>
-                <b>{data.reference.counts.gzip1} 条单核实测</b>
-                <b>{data.reference.counts.bw64 ?? "—"} 条内存实测</b>
-                <b>{data.reference.counts.fio4k ?? "—"} 条磁盘实测</b>
-                <a
-                  href={
-                    "https://github.com/SpareCores/sc-inspector-data/tree/" +
-                    data.reference.commit
-                  }
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  快照 {data.reference.date} ↗
-                </a>
-              </div>
-              {toggle(
-                "autoUpdate",
-                "启用性能观测后，面板每 24 小时自动检查参考库更新",
-              )}
-              <p>
-                {data.reference.checkedAt
-                  ? "上次检查 " +
-                    new Date(data.reference.checkedAt).toLocaleString()
-                  : "尚未检查更新，已载入本地参考库"}
-                {data.reference.error
-                  ? " · 更新失败，沿用本地快照 · " + data.reference.error
-                  : ""}
-              </p>
-            </>
-          ) : (
-            <p>请更新网络观测插件至 1.31.0 或更高版本以使用行业参考库。</p>
-          )}
-        </details>
-        <section>
-          <h3>本机实测项目 · 支持轻量模式</h3>
-          <div className="pf-tools">
-            {(Object.keys(groups) as Group[]).map((m) => (
-              <label key={m}>
+            {flags.map(([k, title]) => (
+              <label key={k}>
                 <input
                   type="checkbox"
-                  checked={c.modules.includes(m)}
-                  onChange={() => update({ modules: swap(c.modules, m) })}
+                  checked={c[k]}
+                  onChange={(e) => update({ [k]: e.target.checked })}
                 />
-                {groups[m]}
+                {title}
               </label>
             ))}
           </div>
-          <p>
-            CPU 最多 4 线程，内存使用两块 16 MiB 缓冲区。单核、内存低于 768 MiB
-            或可用内存低于 256 MiB 时自动轻量运行，使用单线程和两块 2 MiB
-            缓冲区。可用不足 48 MiB 时跳过。
-          </p>
-          {data.reference?.commit && (
-            <>
-              {c.modules.includes("cpu") &&
-                toggle(
-                  "standardCpu",
-                  "单核行业实测 · Gzip 1。首次下载并缓存 3.5 MiB 固定文本压缩包，可用内存低于 96 MiB 或首次下载磁盘余量不足 128 MiB 时跳过。",
-                )}
-              {(c.modules.includes("cpu") ||
-                (!modern && c.modules.includes("ram"))) &&
-                toggle(
-                  "extended",
-                  modern
-                    ? "CPU 扩展实测 · stress-ng 0.17.08 / 0.20.01，每档约 10 秒，轻量模式跳过。"
-                    : "扩展实测 · 使用本机 stress-ng 和 bw_mem，轻量模式跳过。",
-                )}
-              {modern &&
-                c.modules.includes("ram") &&
-                toggle(
-                  "standardMemory",
-                  "内存行业实测 · bw_mem 全核读取 64 MiB。仅限标准模式 2–4 核，每核需 64 MiB，另留 192 MiB。未测时保留复制速度。",
-                )}
-              {c.modules.includes("cpu") &&
-                toggle(
-                  "geekbench",
-                  "深度实测 · 需本机 Geekbench 6.7.1 Pro 离线版，限 2–4 核、可用内存至少 3 GiB，最多 100 秒。",
-                )}
-            </>
-          )}
-          {c.modules.includes("disk") &&
-            toggle(
-              "diskAccepted",
-              "允许基础磁盘测试临时写入，每轮最多 64 MiB，轻量模式最多 16 MiB。空间不足或不支持直读写时跳过。",
-            )}
-          {modern &&
-            c.modules.includes("disk") &&
-            toggle(
-              "standardDisk",
-              "磁盘行业实测 · 额外写入 256 MiB 临时文件，使用 fio 3.x 执行 4K QD1 直读约 12 秒。仅标准模式，需可用内存 512 MiB、磁盘余量 1 GiB。工作集与公开单盘样本不同，排名为估算。",
-            )}
-        </section>
-        <section>
-          <h3>本机实测时刻与高峰时段</h3>
-          <div className="pf-tools">
-            {active && toggle("scheduled", "每日定时实测")}
-            {select("timezone", data.zones)}
-            <label>
-              高峰起始小时
-              <input
-                type="number"
-                min="0"
-                max="23"
-                value={c.peakStart}
-                onChange={(e) => update({ peakStart: +e.target.value })}
-              />
-            </label>
-            <label>
-              结束小时（不含）
-              <input
-                type="number"
-                min="1"
-                max="24"
-                value={c.peakEnd}
-                onChange={(e) => update({ peakEnd: +e.target.value })}
-              />
-            </label>
+          <button onClick={() => navigate("agents")}>管理探测器 →</button>
+        </div>
+        <section className="hq-plans">
+          <div className="pf-row">
+            <h3>HardwareQuality · HQ 检测方案</h3>
+            <button
+              onClick={() => {
+                update({ plans: [...c.plans, fresh()] });
+                select(c.plans.length);
+                search("");
+              }}
+            >
+              新建方案
+            </button>
           </div>
-          {active && c.scheduled && (
-            <div className="pf-tools">
-              {c.times.map((time, i) => (
-                <div key={i}>
+          <p>
+            仅运行独立的{" "}
+            <a
+              href="https://github.com/xykt/HardwareQuality"
+              target="_blank"
+              rel="noreferrer"
+            >
+              HardwareQuality
+            </a>
+            。新方案默认每 30
+            天一次，保存后生效。升级后请检查网络观测中已有的完整检测，避免重复跑分。
+          </p>
+          <p>
+            HQ 会占用 CPU、内存和磁盘，并向第三方上传硬件报告和 Geekbench
+            跑分。上游报告上传使用 HTTP。仅在允许上传的节点启用。总内存低于 768
+            MiB、可用内存不足 512 MiB、磁盘空间不足 1.5 GiB 或负载过高时跳过。
+          </p>
+          <details>
+            <summary>探测器与依赖</summary>
+            <p>
+              需要探测器 1.24.0 或以上版本。使用探测器账户运行，预先安装
+              bash、curl、jq、bc、sysbench、fio 和 Geekbench
+              5。不会自动安装系统软件。精简系统建议同时安装 GNU
+              coreutils、util-linux、pciutils、dmidecode、smartmontools 和
+              lm-sensors。
+            </p>
+          </details>
+          {!current ? (
+            <p className="pf-empty">
+              尚未选择方案。新建方案后可选择节点并设置执行时间。
+            </p>
+          ) : (
+            <>
+              <div className="pf-tools">
+                {c.plans.map((p, i) => (
+                  <button
+                    key={p.id ?? i}
+                    aria-pressed={p === current}
+                    onClick={() => {
+                      select(i);
+                      search("");
+                    }}
+                  >
+                    {p.name || "未命名"} ·{" "}
+                    {data.nodes.filter((n) => contains(p, n)).length} 台
+                    {!p.enabled ? " · 暂停" : ""}
+                  </button>
+                ))}
+              </div>
+              <div className="pf-tools">
+                <label>
+                  方案名称
                   <input
-                    aria-label={"检测时刻 " + (i + 1)}
-                    type="time"
-                    value={time}
+                    value={current.name}
+                    maxLength={80}
+                    onChange={(e) => change({ name: e.target.value })}
+                  />
+                </label>
+                <label>
+                  模式
+                  <select
+                    value={current.mode}
                     onChange={(e) =>
-                      update({
-                        times: c.times.map((v, j) =>
-                          i === j ? e.target.value : v,
-                        ),
+                      change({
+                        mode: e.target.value === "deep" ? "deep" : "standard",
                       })
                     }
-                  />
-                  <button
-                    type="button"
-                    disabled={c.times.length === 1}
-                    aria-label={"移除时刻 " + (i + 1)}
-                    onClick={() =>
-                      update({ times: c.times.filter((_, j) => j !== i) })
+                  >
+                    <option value="standard">标准</option>
+                    <option value="deep">深度</option>
+                  </select>
+                </label>
+                <label>
+                  超时
+                  <select
+                    value={current.timeoutMinutes}
+                    onChange={(e) =>
+                      change({ timeoutMinutes: Number(e.target.value) })
                     }
                   >
-                    ×
+                    {[30, 60, 90, 120, 150, 180].map((n) => (
+                      <option key={n} value={n}>
+                        {n} 分钟
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={current.enabled}
+                    onChange={() => change({ enabled: !current.enabled })}
+                  />
+                  启用方案
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={current.scheduled}
+                    onChange={() => change({ scheduled: !current.scheduled })}
+                  />
+                  定时检测
+                </label>
+                <button
+                  onClick={() => {
+                    update({ plans: c.plans.filter((p) => p !== current) });
+                    select(0);
+                  }}
+                >
+                  移除方案
+                </button>
+              </div>
+              {current.scheduled && (
+                <FullScheduleEditor
+                  key={current.id ?? index}
+                  timing={current.timing}
+                  timezones={data.zones}
+                  onChange={(timing) => change({ timing })}
+                />
+              )}
+              <div className="pf-row">
+                <h3>参与节点 · 已选 {selected.length} 台</h3>
+                <div className="pf-tools">
+                  <input
+                    type="search"
+                    placeholder="搜索名称、分组或 UUID"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                  />
+                  <button
+                    onClick={() =>
+                      change({
+                        clients: [
+                          ...new Set([
+                            ...current.clients,
+                            ...matches.map((n) => n.uuid),
+                          ]),
+                        ],
+                      })
+                    }
+                  >
+                    选择全部可见节点
+                  </button>
+                  <button onClick={() => change({ clients: [], groups: [] })}>
+                    取消全部选择
                   </button>
                 </div>
-              ))}
-              <button
-                type="button"
-                disabled={c.times.length >= 8}
-                onClick={() => update({ times: [...c.times, ""] })}
-              >
-                ＋ 添加时刻
-              </button>
-              <small>建议平峰、高峰各一次，最多 8 次</small>
-            </div>
-          )}
-        </section>
-        <section>
-          <div className="pf-row">
-            <h3>参与节点 · 已选 {configured.length} 台</h3>
-            <div className="pf-tools">
-              <input
-                type="search"
-                placeholder="名称、分组、UUID"
-                value={query}
-                onChange={(e) => search(e.target.value)}
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  update({
-                    nodes: [
-                      ...new Set([...c.nodes, ...matches.map((n) => n.uuid)]),
-                    ],
-                  })
-                }
-              >
-                选择全部可见节点
-              </button>
-              <button
-                type="button"
-                onClick={() => update({ nodes: [], light: [] })}
-              >
-                清空
-              </button>
-            </div>
-          </div>
-          <div className="pf-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>节点</th>
-                  <th>分组</th>
-                  <th>探测器</th>
-                  <th>本机强制轻量</th>
-                  <th>最近本机检测</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {matches.map((n) => (
-                  <tr key={n.uuid}>
-                    <td>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={c.nodes.includes(n.uuid)}
-                          onChange={() =>
-                            update({ nodes: swap(c.nodes, n.uuid) })
-                          }
-                        />
-                        {n.name}
-                        {!n.publicVisible && " · 私有"}
-                      </label>
-                    </td>
-                    <td>{n.group || "—"}</td>
-                    <td>
-                      {n.phase === "queued"
-                        ? "排队中"
-                        : n.phase === "running"
-                          ? "检测中"
-                          : n.ready
-                            ? n.industry === false
-                              ? "基础实测 · 需升级"
-                              : "就绪"
-                            : "离线或需升级"}
-                      {modern &&
-                        n.ready &&
-                        !c.light.includes(n.uuid) &&
-                        ((c.modules.includes("disk") && c.standardDisk) ||
-                          (c.modules.includes("ram") && c.standardMemory)) && (
-                          <small className="pf-tools-note">
-                            {!n.benchmarks
-                              ? "分项基准需升级"
-                              : [
-                                  c.modules.includes("disk") &&
-                                    c.standardDisk &&
-                                    !n.benchmarks.includes("fio") &&
-                                    "未发现 fio",
-                                  c.modules.includes("ram") &&
-                                    c.standardMemory &&
-                                    !n.benchmarks.includes("bw_mem") &&
-                                    "未发现 bw_mem",
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                          </small>
-                        )}
-                    </td>
-                    <td>
+              </div>
+              {!!groups.length && (
+                <div className="pf-tools">
+                  按分组继承
+                  {groups.map((g) => (
+                    <label key={g}>
                       <input
-                        aria-label={n.name + " 本机强制轻量"}
                         type="checkbox"
-                        disabled={!c.nodes.includes(n.uuid)}
-                        checked={
-                          c.light.includes(n.uuid) && c.nodes.includes(n.uuid)
-                        }
+                        checked={current.groups.includes(g)}
                         onChange={() =>
-                          update({ light: swap(c.light, n.uuid) })
+                          change({ groups: toggle(current.groups, g) })
                         }
                       />
-                    </td>
-                    <td>{lastState(n.last)}</td>
-                    <td>
-                      <button
-                        type="button"
-                        disabled={
-                          !active ||
-                          !!draft ||
-                          !n.ready ||
-                          !c.enabled ||
-                          !c.nodes.includes(n.uuid) ||
-                          n.phase !== "idle"
-                        }
-                        onClick={() => submit("run", { nodes: [n.uuid] })}
-                      >
-                        立即实测
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      {g}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <div className="pf-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>节点</th>
+                      <th>状态</th>
+                      <th>最近一次 HQ 检测</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matches.map((n) => (
+                      <tr key={n.uuid}>
+                        <td>
+                          <label>
+                            <input
+                              type="checkbox"
+                              disabled={current.groups.includes(n.group)}
+                              checked={contains(current, n)}
+                              onChange={() =>
+                                change({
+                                  clients: toggle(current.clients, n.uuid),
+                                })
+                              }
+                            />
+                            {n.name} {n.publicVisible ? "" : " · 私有"}
+                          </label>
+                        </td>
+                        <td>{status(n)}</td>
+                        <td>
+                          {n.last
+                            ? new Date(n.last.at).toLocaleString() +
+                              " · " +
+                              (n.last.diagnostic ||
+                                (n.last.state === "ok" ? "已完成" : "部分完成"))
+                            : "—"}
+                        </td>
+                        <td>
+                          <button
+                            disabled={
+                              !runnable ||
+                              !contains(current, n) ||
+                              !n.ready ||
+                              n.phase !== "idle"
+                            }
+                            onClick={() => void submit([n.uuid])}
+                          >
+                            运行 HQ
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="pf-tools">
+                <button
+                  disabled={!runnable || !selected.length}
+                  onClick={() => void submit(selected.map((n) => n.uuid))}
+                >
+                  运行本方案 · {selected.length} 台
+                </button>
+                <small>手动执行使用已保存的方案。请避开业务高峰。</small>
+              </div>
+            </>
+          )}
         </section>
-        <div className="pf-tools">
-          <button
-            type="button"
-            aria-pressed="true"
-            disabled={!draft}
-            onClick={() => submit("save", draft)}
-          >
-            保存性能设置
-          </button>
-          <button
-            type="button"
-            disabled={!draft}
-            onClick={() => edit(undefined)}
-          >
-            放弃修改
-          </button>
-          <button
-            type="button"
-            disabled={!active || !!draft || !c.enabled || !configured.length}
-            onClick={() => submit("run", { nodes: c.nodes })}
-          >
-            本机实测全部已选节点
-          </button>
+        <div className="pf-row">
+          <label>
+            <input
+              type="checkbox"
+              checked={c.autoUpdate}
+              onChange={() => update({ autoUpdate: !c.autoUpdate })}
+            />
+            自动更新 Spare Cores 型号参考库
+          </label>
           <Link to="/performance">性能天梯 →</Link>
         </div>
+        <div className="pf-tools">
+          <button disabled={!draft} onClick={() => void submit()}>
+            保存 HQ 设置与方案
+          </button>
+          <button
+            disabled={!draft}
+            onClick={() => {
+              select(0);
+              edit(undefined);
+              say("");
+            }}
+          >
+            撤销修改
+          </button>
+          <span role="status">{message}</span>
+        </div>
       </fieldset>
-      <div role="status">{busy ? "正在处理…" : message}</div>
     </div>
   );
 }

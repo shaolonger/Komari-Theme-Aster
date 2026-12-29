@@ -15,7 +15,7 @@ import {
 import { NetworkSectionHeading } from "./NetworkUi";
 import { matchesNodeSearch } from "@/utils/nodeSearch";
 import { diagnosticModules } from "@/services/homeDiagnostics";
-import { FullScheduleEditor, todayInShanghai } from "./FullScheduleEditor";
+import { FullScheduleEditor } from "./FullScheduleEditor";
 import { reportLabels } from "./reportMetrics";
 import { formatNetworkTime } from "./shared";
 import "@/styles/network-reports.css";
@@ -25,12 +25,10 @@ const isDiagnostic = (module: ReportModule) => diagnosticModules.some(value => v
 export function ReportPlanPanel({
   uuid,
   initialNodes = [],
-  hardwareOnly = false,
   onApplied,
 }: {
   uuid?: string;
   initialNodes?: string[];
-  hardwareOnly?: boolean;
   onApplied?: () => void;
 }) {
   const query = useQuery({
@@ -56,8 +54,6 @@ export function ReportPlanPanel({
         <p>{query.error?.message || "正在读取报告预设…"}</p>
       </div>
     );
-  if (hardwareOnly && !catalog.presets.some(p=>p.id==="nodequality-full"))
-    return <p>当前插件缺少 NodeQuality 预设，请更新网络观测插件。</p>;
   function forFamily(ids: string[], family: "4" | "6") {
     return [...new Set(ids.map(id => {
       const source = catalog!.endpoints.find(item => item.id === id);
@@ -85,19 +81,17 @@ export function ReportPlanPanel({
       nextAt: 0,
     };
   }
-  const suites = hardwareOnly ? catalog.suites.filter(s=>s.modules.some(m=>m.module==="nodequality-full" && m.checks?.includes("hardware_quality"))) : catalog.suites;
-  const selectedSuite = hardwareOnly ? undefined : catalog.suites.find(suite => suite.id === new URLSearchParams(window.location.search).get("suite"));
-  const fresh: ReportDraft = {
-    name: hardwareOnly ? "HQ 硬件质量检测" : "网络报告",
+  const selectedSuite = catalog.suites.find(suite => suite.id === new URLSearchParams(window.location.search).get("suite"));
+  const current = draft || (selectedSuite ? { ...selectedSuite, revision: catalog.revision } : null) || {
+    name: "网络报告",
     clients: initialNodes.length ? initialNodes : uuid ? [uuid] : [],
     groups: [],
     inherit: true,
     enabled: true,
     trafficAccepted: false,
-    modules: hardwareOnly ? [{...presetModule("nodequality-full"),checks:["hardware_quality"],timing:{type:"rules",rules:[{type:"every-days",days:30,time:"04:00",timezone:"Asia/Shanghai",startDate:todayInShanghai()}]}}] : [presetModule("international-basic")],
+    modules: [presetModule("international-basic")],
     revision: catalog.revision,
   };
-  const current = draft || (selectedSuite ? { ...selectedSuite, revision: catalog.revision } : null) || fresh;
   const matchedInventory = catalog.inventory.filter(node => matchesNodeSearch(vpsSearch, node.name, node.uuid, node.group, node.ip));
   function change(patch: Partial<ReportDraft>) {
     setDraft({ ...current, ...patch });
@@ -146,18 +140,17 @@ export function ReportPlanPanel({
     <div className="network-form report-plan-panel">
       <NetworkSectionHeading
         icon={Layers3}
-        title={hardwareOnly?"HQ 检测方案":"网络报告方案"}
+        title="网络报告方案"
         description="选择模块、执行时间和 VPS；保存和执行操作直接写入网络插件。探测器与目标端点在网络观测中统一管理。"
 
       />
       <section className="report-saved-plans" aria-label="已保存方案">
-        <div className="report-saved-plans-heading"><div><strong>已保存方案</strong><small>{suites.length} 个方案 · 选择卡片编辑详情</small></div>
-          <button type="button" onClick={() => { setDraft(fresh); setStep(1); setPreview(null); setDailyInputs({}); setVpsSearch(""); }}>新建方案</button>
+        <div className="report-saved-plans-heading"><div><strong>已保存方案</strong><small>{catalog.suites.length} 个方案 · 选择卡片编辑详情</small></div>
+          <button type="button" onClick={() => { setDraft({ name: "网络报告", clients: initialNodes.length ? initialNodes : uuid ? [uuid] : [], groups: [], inherit: true, enabled: true, trafficAccepted: false, modules: [presetModule("international-basic")], revision: catalog.revision }); setStep(1); setPreview(null); setDailyInputs({}); setVpsSearch(""); }}>新建方案</button>
         </div>
-        {suites.length ? <div className="report-saved-plans-grid">{suites.map(suite => <article key={suite.id} className="report-saved-plan" data-selected={(current as ReportDraft).id === suite.id}>
+        {catalog.suites.length ? <div className="report-saved-plans-grid">{catalog.suites.map(suite => <article key={suite.id} className="report-saved-plan" data-selected={(current as ReportDraft).id === suite.id}>
           <button type="button" className="report-saved-plan-select" aria-pressed={(current as ReportDraft).id === suite.id} onClick={() => edit(suite)}><strong>{suite.name}</strong><span>{suite.enabled ? "已启用" : "已暂停"} · {suite.clients.length} 台指定 VPS{suite.groups.length ? ` · ${suite.groups.length} 个分组` : ""}</span><small>{suite.modules.map(m => reportLabels[m.module] || m.module).join(" / ") || "未配置模块"}</small></button>
-          {hardwareOnly && (suite.modules.length>1 || (suite.modules[0].checks?.length??0)>1) && <small>共享方案，执行时包括全部 NodeQuality 项目，编辑、暂停和删除影响整套方案。</small>}
-          <div className="report-saved-plan-actions"><button disabled={busy || !suite.enabled} onClick={() => void mutate(() => runReportSuite(suite.id,hardwareOnly?"nodequality-full":undefined))}>{hardwareOnly?"运行 NodeQuality":"立即检测"}</button><button disabled={busy} onClick={() => void mutate(() => saveReportSuite({ ...suite, enabled: !suite.enabled, revision: catalog.revision }))}>{suite.enabled ? "暂停" : "启用"}</button><button disabled={busy} onClick={() => void mutate(async () => { await deleteReportSuite(suite.id); if ((current as ReportDraft).id === suite.id) setDraft(null); })}>删除</button></div>
+          <div className="report-saved-plan-actions"><button disabled={busy || !suite.enabled} onClick={() => void mutate(() => runReportSuite(suite.id))}>立即检测</button><button disabled={busy} onClick={() => void mutate(() => saveReportSuite({ ...suite, enabled: !suite.enabled, revision: catalog.revision }))}>{suite.enabled ? "暂停" : "启用"}</button><button disabled={busy} onClick={() => void mutate(async () => { await deleteReportSuite(suite.id); if ((current as ReportDraft).id === suite.id) setDraft(null); })}>删除</button></div>
         </article>)}</div> : <p className="report-caption">尚无保存的方案，可在下方创建。</p>}
       </section>
       <nav className="report-plan-steps" aria-label="配置步骤">
@@ -186,10 +179,10 @@ export function ReportPlanPanel({
       {step === 1 && (
         <>
           <p className="report-caption">
-            {hardwareOnly?"请使用标准或深度模式。快速模式不产生 HQ 评分。":"国际基础可直接运行；路由与测速的大陆覆盖来自实际可用的公共服务或已登记测量点。"}
+            国际基础可直接运行；路由与测速的大陆覆盖来自实际可用的公共服务或已登记测量点。
           </p>
           <div className="report-preset-grid">
-            {catalog.presets.filter(p=>!hardwareOnly||p.module==="nodequality-full").map((preset) => {
+            {catalog.presets.map((preset) => {
               const selected = current.modules.find(
                 (m) => m.module === preset.module,
               );

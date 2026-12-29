@@ -10,7 +10,7 @@ const sections = [
   { id: 'assets', title: '资产与成本', description: '设定成本统计的范围与计算方式', keywords: '汇率 费用 计费 价格 排除 资产 成本', panels: ['服务器花费'] },
   { id: 'agents', title: '探测器管理', description: '管理网络与性能观测共用的 VPS 探测器', keywords: '探测器 安装 凭证 版本 更新 接入 工具 依赖', panels: ['VPS 探测器'] },
   { id: 'network', title: '网络观测', description: '统一管理首页信号、检测方案、测量点和目标端点', keywords: 'Ping 网络 延迟 丢包 任务 绑定 探测 IP质量 解锁 浏览器深度检测 Chromium Claude Meta AI', panels: ['主页延迟检测', '主页三网线路', '主页三网测速', '主页流量重置', '主页IP能力', '检测方案', '大陆测量点与公网地址', '目标端点', '高级设置'] },
-  { id: 'performance', title: '性能观测', description: '配置实测项目、资源限制、检测时刻和公开范围', keywords: 'CPU GPU 内存 磁盘 HQ NodeQuality 排行榜 性能', panels: ['性能观测'] },
+  { id: 'performance', title: '性能观测', description: '管理 HardwareQuality 检测方案、检测时刻和公开范围', keywords: 'CPU GPU 内存 磁盘 HQ HardwareQuality 排行榜 性能', panels: ['性能观测'] },
 ];
 const networkPanels = [['ping','主页延迟检测'],['routes','主页三网线路'],['speeds','主页三网测速'],['traffic-reset','主页流量重置'],['ip-capability','主页IP能力'],['plans','检测方案'],['points','大陆测量点与公网地址'],['targets','目标端点'],['browser-check','高级设置']] as const;
 

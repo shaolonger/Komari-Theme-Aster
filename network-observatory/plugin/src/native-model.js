@@ -27,7 +27,7 @@ const SHORT_INTERVALS = [5, 15, 30, ...HOURLY_INTERVALS];
 // Resolve by preset, since the basic and complete international presets
 // share a module, as do public and private speed tests.
 function ruleIntervals(preset) {
-  if (["tcpquality-full", "nodequality-full", "china-public", ...DIAGNOSTICS].includes(preset)) return HOURLY_INTERVALS;
+  if (["tcpquality-full", "nodequality-full", "hardware-quality", "china-public", ...DIAGNOSTICS].includes(preset)) return HOURLY_INTERVALS;
   if (["international-complete", "china-routes"].includes(preset)) return SHORT_INTERVALS;
 }
 function timing(input, kind, inRules = false) {

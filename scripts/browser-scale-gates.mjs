@@ -530,15 +530,11 @@ const server = createServer(async (request, response) => {
   }
   if(fixture.perf && url.pathname.startsWith("/api/aster-network-observatory/v2/")){
     const now=Date.now();
-    const stats={basis:"aarch64/standard/2c-2t",at:now,day:60.55,peak:40.55,mid:50.55,count:2,dayCount:1,peakCount:1};
-    const reference={commit:"a".repeat(40),count:104,date:"2026-12-17",source:"Spare Cores",counts:{gzip1:4040,bw64:4049,fio4k:854}};
-    if(url.pathname.endsWith("/ladder"))return sendJson(response,{...reference,metric:url.searchParams.get("metric"),items:[{name:"aws/c7a.xlarge",model:"AMD EPYC 9R14",rank:1,score:152},{name:"aws/c7i.large",model:"Intel Xeon Platinum 8488C",rank:2,score:93}]});
-    const metrics={gzip1:stats,single:stats,multi:stats,copy:{...stats,mid:38.9},randRead:{...stats,mid:23142},down:{...stats,mid:18.34}};
+    if(url.pathname.endsWith("/ladder"))return sendJson(response,{date:"2026-12-17",items:[{name:"AMD EPYC 9R14",rank:1,score:152}]});
     const hq={scores:{total:16557,cpu:7416,memory:7904,disk:1237},pct:{total:1.1,cpu:1.7,memory:2.7,disk:2},at:now,single:531,multi:516,cores:1,latency:228,iops:168,mode:"standard"};
-    const standardMetrics={...metrics,bw64:{...stats,mid:27.8},fio4k:{...stats,mid:9214},up:{...stats,mid:12.8}};
-    if(url.pathname.endsWith("/history"))return sendJson(response,{hq:[{...hq,io:[[673,6380,168,1600]]},{...hq,at:now-86400000}],commit:reference.commit,distributions:{gzip1:{max:160,bins:[2,5,9,7,4,2,1]},fio4k:{max:50000,bins:[3,6,9,3,1]}},series:Object.fromEntries(Object.keys(standardMetrics).map(m=>[m,{basis:stats.basis,points:[{v:stats.peak,at:now,day:"2026-01-02",peak:true},{v:stats.day,at:now-36000000,day:"2026-01-01",peak:false}]}]))});
-    if(url.pathname.endsWith("/settings"))return sendJson(response,{reference,revision:1,config:{hq:true,autoUpdate:true,standardCpu:true,standardDisk:false,standardMemory:false,bandwidth:{},network:"panel",nodes:["node-0"],light:[],modules:["cpu","ram","disk","net"],enabled:true,scheduled:true,display:true,times:["10:00","21:00"],timezone:"Asia/Shanghai",peakStart:19,peakEnd:24},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"sample",ready:true}]});
-    return sendJson(response,{reference,nodes:{"node-0":{reference:{name:"AMD EPYC 9R14",source:"Spare Cores",date:reference.date,rank:16,total:104},ranks:{gzip1:{ahead:3933,total:4040,below:107,top:98},bw64:{ahead:808,total:4049,below:3240,top:20},fio4k:{ahead:256,total:854,below:598,estimated:true}},bandwidth:{down:20,up:15},profile:"standard",threads:2,metrics:standardMetrics},"node-1":{hq,metrics,profile:"light",ranks:{gzip1:{ahead:3933,total:4040,top:98}}}},peakStart:19,peakEnd:24,timezone:"Asia/Shanghai",network:"panel"});
+    if(url.pathname.endsWith("/history"))return sendJson(response,{source:"hardware-quality",hq:[{...hq,io:[[673,6380,168,1600]]},{...hq,at:now-86400000}]});
+    if(url.pathname.endsWith("/settings"))return sendJson(response,{source:"hardware-quality",revision:1,config:{enabled:true,plans:[],autoUpdate:true,display:true},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"test-0",ready:true,online:true,phase:"idle",group:"US"}]});
+    return sendJson(response,{source:"hardware-quality",nodes:{"node-2":{},"node-0":{hq:{...hq,scores:{...hq.scores,gpu:3100,total:19657},compute:45123}},"node-1":{hq}}});
   }
   if (fixture.ui && url.pathname === "/api/admin/client/list") return sendJson(response, nodeList(fixture.nodes).map(node => fixture.docs ? node : ({ ...node, capability_ping: false })));
   if (fixture.ui && url.pathname === "/api/admin/ping") return sendJson(response, fixturePingTaskNames(fixture).map((name, index) => ({ id: index + 1, name, type: "icmp", interval: 60, clients: nodeList(fixture.nodes).map((node) => node.uuid) })));
