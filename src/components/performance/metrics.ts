@@ -2,7 +2,6 @@ export const groups = {
   cpu: "CPU",
   ram: "内存",
   disk: "磁盘",
-  net: "网络",
 } as const;
 export type Group = keyof typeof groups;
 export const measures = {
@@ -35,19 +34,10 @@ export const measures = {
   randReadP99: ["disk", "随机读 P99", "ms"],
   randWriteP99: ["disk", "随机写 P99", "ms"],
   ioPressure: ["disk", "I/O 压力", "%"],
-  down: ["net", "下行", "Mbps"],
-  up: ["net", "上行", "Mbps"],
-  down4: ["net", "下行 · 4 流", "Mbps"],
-  up4: ["net", "上行 · 4 流", "Mbps"],
-  down8: ["net", "下行 · 8 流", "Mbps"],
-  up8: ["net", "上行 · 8 流", "Mbps"],
-  rtt: ["net", "往返耗时", "ms"],
-  jitter: ["net", "往返极差", "ms"],
-  retransmits: ["net", "重传", "次"],
 } as const;
 export type Metric = keyof typeof measures;
 export const keys = Object.keys(measures) as Metric[];
-export const primary: Metric[] = ["gzip1", "bw64", "randRead", "down"];
+export const primary: Metric[] = ["gzip1", "bw64", "randRead"];
 export type Stats = {
   at: number;
   basis: string;
@@ -83,7 +73,7 @@ export type Entry = {
   count?: number;
 };
 export type NodeSummary = {
-  bandwidth?: Bandwidth;
+  hq?: import("./hardware").Hardware;
   ranks?: Partial<Record<Metric, Rank>>;
   metrics: Partial<Record<Metric, Stats>>;
   profile?: "light" | "standard";
@@ -96,10 +86,7 @@ export type Overview = {
   peakStart: number;
   peakEnd: number;
   timezone: string;
-  network: "panel" | "speed";
-  city: string;
-  carrier: string;
-  family: string;
+  localEnabled?: boolean;
 };
 export type Point = { at: number; v: number; day: string; peak: boolean };
 export type Result = {
@@ -109,6 +96,7 @@ export type Result = {
   profile?: string;
 };
 export type History = {
+  hq?: import("./hardware").HardwareDetails[];
   commit?: string;
   distributions?: Partial<Record<Metric, { max: number; bins: number[] }>>;
   neighbors?: {
@@ -136,48 +124,15 @@ export const change = (s?: Stats) => {
   const d = delta(s);
   return d == null ? "—" : (d > 0 ? "+" : "") + fmt(d) + "%";
 };
-export function channel(d: Overview) {
-  return d.network === "speed"
-    ? [d.city, d.carrier, "IPv" + d.family].join(" ")
-    : "面板短传";
-}
 export const diskNote =
   "磁盘为近似排名。本机用 fio 3.x 在 256 MiB 临时文件上直读，参考库使用 fio 3.43 单盘测试。均为 4K 随机读、单任务、队列深度 1，工作集和存储层可能不同。";
-export function utilization(node: NodeSummary, m: Metric) {
-  const direction = m.startsWith("down")
-    ? "down"
-    : m.startsWith("up")
-      ? "up"
-      : null;
-  const s = node.metrics[m];
-  const limit = direction && node.bandwidth?.[direction];
-  if (!s || !limit || !Number.isFinite(limit) || limit <= 0) return;
-  const percent = (100 * s.mid) / limit;
-  const text =
-    percent > 0 && percent < 0.1 ? "<0.1%" : Number(percent.toFixed(1)) + "%";
-  return {
-    percent,
-    text,
-    caption:
-      measures[m][1] +
-      "带宽利用率 " +
-      text +
-      " · 实测中位数 " +
-      fmt(s.mid) +
-      " / 额定 " +
-      fmt(limit) +
-      " Mbps",
-  };
-}
 export function headline(node: NodeSummary): Metric[] {
-  const rates: Metric[] = ["down", "down4", "down8", "up", "up4", "up8"];
   const first = (list: Metric[]) =>
     list.find((k) => node.metrics[k]) ?? list[0];
   return [
     first(["gzip1", "div20", "div17", "geek6", "single"]),
     first(["bw64", "copy"]),
     node.metrics.fio4k ? "fio4k" : "randRead",
-    rates.find((m) => utilization(node, m)) ?? first(rates),
   ];
 }
 function outrankedPercent(r: Rank) {
@@ -200,11 +155,7 @@ export function rankSummary(r: Rank) {
     (tied ? `，另有 ${tied} 条同分` : "")
   );
 }
-export function measurementHint(
-  m: Metric,
-  light: boolean,
-  network: Overview["network"],
-) {
+export function measurementHint(m: Metric, light: boolean) {
   if (m === "copy")
     return light
       ? "轻量模式跳过内存带宽排名所需的 64 MiB 读取测试。"
@@ -213,10 +164,6 @@ export function measurementHint(
     return light
       ? "轻量模式跳过 fio 行业实测，保留小文件随机读。"
       : "小文件随机读仅用于本机趋势。请安装 fio 3.x 并开启磁盘行业实测以查看近似排名。";
-  if (m.startsWith("down") || m.startsWith("up"))
-    return network === "panel"
-      ? "面板短传包含建连时间。请在性能观测填写对应方向的额定带宽以查看利用率。"
-      : "请在性能观测填写对应方向的额定带宽以查看本线路的利用率。";
   if (m === "single")
     return "基础 zlib 实测仅用于观察本机变化。单核排名需采集 Gzip 等标准基准。";
   return "暂无同条件的公开样本。";

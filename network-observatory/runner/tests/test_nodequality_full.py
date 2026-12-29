@@ -50,6 +50,12 @@ class NodeQualityTests(unittest.TestCase):
             real_which = nq.shutil.which
             with patch.object(nq.common, '_download', side_effect=entry), patch.object(nq.common, 'resource_preflight', return_value=''), patch.object(nq.shutil, 'which', side_effect=lambda x: '/usr/bin/unshare' if x == 'unshare' else real_which(x)), patch.object(nq.subprocess, 'Popen', side_effect=no_unshare), patch.object(nq, 'read_archive', side_effect=archive):
                 result = nq.run({'checks':['hardware_quality','net_quality'], 'hardwareMode':'fast', 'networkMode':'low-data', 'family':'4'}, temp)
+                with patch('native.performance_capacity', return_value=(256, 128, 1)):
+                    mixed = nq.run({'checks':['hardware_quality','ip_quality']}, temp)
+            self.assertEqual(mixed['state'], 'partial')
+            self.assertIn('跳过 HQ', mixed['diagnostic'])
+            self.assertIn('n,y,n,n', mixed['cleanLog'])
+            self.assertEqual(mixed['sections'], {'ip_quality.json': '{}'})
             self.assertEqual(result['state'], 'ok')
             self.assertEqual(result['exitCode'], 1)
             self.assertEqual(result['reportUrl'], 'https://nodequality.com/r/example12345')
@@ -68,6 +74,23 @@ class NodeQualityTests(unittest.TestCase):
                 result = nq.run({'checks':['ip_quality']}, temp)
             self.assertEqual(result['state'], 'partial')
             self.assertIn('ip_quality', result['diagnostic'])
+
+
+class HardwareTests(unittest.TestCase):
+    def test_compact(self):
+        import json
+        obj = {'CPU': {'benchmarks': {'geekbench5': {'detail': 'x'*65000, 'single':531}}}, 'Benchmark':{'total':16557}}
+        reduced = json.loads(nq.compact_hardware(json.dumps(obj)))
+        self.assertEqual(reduced['CPU']['benchmarks']['geekbench5'], {'single':531})
+        self.assertEqual(reduced['Benchmark'], obj['Benchmark'])
+        obj['GPU'] = {'devices': ['x'*65000], 'benchmarks': {'geekbench5': None}}
+        self.assertEqual(json.loads(nq.compact_hardware(json.dumps(obj)))['Benchmark'], obj['Benchmark'])
+
+    def test_low_memory(self):
+        with tempfile.TemporaryDirectory() as temp, patch('native.performance_capacity', return_value=(256,128,1)), patch.object(nq.shutil, 'which', return_value='tool'), patch.object(nq.common, '_download') as download:
+            result=nq.run({'checks':['hardware_quality']}, temp)
+            self.assertIn('轻量', result['diagnostic'])
+            download.assert_not_called()
 
 
 if __name__ == '__main__':

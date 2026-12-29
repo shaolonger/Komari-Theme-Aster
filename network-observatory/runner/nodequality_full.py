@@ -43,6 +43,34 @@ exec '""" + curl + """' "$@"
     wrapper.chmod(0o700)
 
 
+def compact_hardware(text):
+    """Keep valid JSON and the scoring section when verbose reports exceed the wire limit."""
+    try:
+        obj = json.loads(text)
+        result = {}
+        for key, fields in {
+            'Head': ('Version', 'Time'), 'OS': ('name', 'virtualization'),
+            'CPU': ('model', 'architecture', 'topology', 'cache', 'frequency_mhz', 'features', 'benchmarks'),
+            'GPU': ('summary', 'devices', 'benchmarks'), 'Memory': ('summary', 'virtualization', 'benchmarks'),
+            'Disk': ('summary', 'benchmarks')
+        }.items():
+            part = obj.get(key) or {}
+            result[key] = {k: part[k] for k in fields if k in part}
+            benchmarks = result[key].get('benchmarks') or {}
+            gb = benchmarks.get('geekbench5')
+            if isinstance(gb, dict):
+                gb.pop('detail', None)
+        result['Benchmark'] = obj['Benchmark']
+        reduced = json.dumps(result, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        if len(reduced.encode('utf-16-le')) <= 120000:
+            return reduced
+        scores = {key: obj['Benchmark'].get(key) for name in ('cpu', 'gpu', 'memory', 'disk', 'total')
+                  for key in (name, name + '_pct') if isinstance(obj['Benchmark'].get(key), (int, float))}
+        return json.dumps({'Benchmark': scores}, allow_nan=False)
+    except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+        return text[:60000]
+
+
 def read_archive(encoded, selected):
     """Read only fixed upstream names, with size and archive safety limits."""
     sections, truncated = {}, False
@@ -70,8 +98,9 @@ def read_archive(encoded, selected):
                 if info.filename in sections or (info.external_attr >> 16) & 0o170000 == 0o120000:
                     raise ValueError('NodeQuality 归档包含不安全文件')
                 text = z.read(info).decode('utf-8', 'replace')
-                if len(text) > 60000:
-                    text, truncated = text[:60000], True
+                if len(text) > 60000 or len(text.encode('utf-16-le')) > 120000:
+                    truncated = True
+                    text = compact_hardware(text) if info.filename == 'hardware_quality.json' else text[:60000]
                 sections[info.filename] = text
     except (ValueError, zipfile.BadZipFile, OSError) as error:
         raise ValueError('无法读取 NodeQuality 原始归档：' + str(error)) from error
@@ -106,6 +135,19 @@ def run(options, artifact_dir, cancelled=lambda: False):
     if stats.f_bavail * stats.f_frsize < 1536 * 1024 * 1024:
         result.update(diagnostic='NodeQuality 工作目录至少需要 1.5 GiB 可用空间', completedAt=common.timestamp())
         return result
+    skipped = ''
+    if 'hardware_quality' in flags and hardware_mode != 'fast':
+        from native import performance_capacity
+        total, available, cores = performance_capacity()
+        if total < 768 or available < 512:
+            skipped = '跳过 HQ，需至少 768 MiB 内存及 512 MiB 可用内存，建议改用轻量实测'
+        elif hasattr(os, 'getloadavg') and os.getloadavg()[0] > 1.5 * max(cores, os.cpu_count() or 1):
+            skipped = '当前负载过高，已跳过 HQ 检测'
+        if skipped:
+            flags = [name for name in flags if name != 'hardware_quality']
+            if not flags:
+                result.update(diagnostic=skipped, completedAt=common.timestamp())
+                return result
     preflight = common.resource_preflight(tempdir=directory)
     if preflight:
         result.update(diagnostic=preflight, completedAt=common.timestamp())
@@ -193,6 +235,10 @@ def run(options, artifact_dir, cancelled=lambda: False):
         result['diagnostic'] = result['diagnostic'] or ('未取得部分检测数据：' + ', '.join(missing) if missing else '检测数据不完整或上游报告上传失败')
     else:
         result['diagnostic'] = result['diagnostic'] or 'NodeQuality 未生成可用报告；请检查日志、挂载权限和上游服务'
+    if skipped:
+        if result['state'] == 'ok':
+            result['state'] = 'partial'
+        result['diagnostic'] = '。'.join(filter(None, (skipped, result['diagnostic'])))
     result['completedAt'] = common.timestamp()
     result['entrySource'] = 'primary' if source == ENTRY else 'fallback'
     while len(json.dumps({'id': '0' * 36, 'data': result}, separators=(',', ':')).encode()) > 950000:
@@ -200,7 +246,10 @@ def run(options, artifact_dir, cancelled=lambda: False):
         if len(result['cleanLog']) > 1000:
             result['cleanLog'] = result['cleanLog'][:len(result['cleanLog']) // 2]
         elif result['sections']:
-            key = max(result['sections'], key=lambda k: len(result['sections'][k]))
+            key = max(result['sections'], key=lambda k: (k != 'hardware_quality.json', len(result['sections'][k])))
+            if len(result['sections'][key]) < 2:
+                del result['sections'][key]
+                continue
             result['sections'][key] = result['sections'][key][:len(result['sections'][key]) // 2]
             result['sectionsTruncated'] = True
         else:

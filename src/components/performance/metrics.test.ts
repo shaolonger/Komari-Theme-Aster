@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   delta,
-  utilization,
   lastState,
   headline,
   ladderKey,
@@ -25,7 +24,7 @@ describe("external performance references", () => {
       headline({
         metrics: { single: stats, multi: stats, gzip1: stats, bw64: stats },
       }),
-    ).toEqual(["gzip1", "bw64", "randRead", "down"]);
+    ).toEqual(["gzip1", "bw64", "randRead"]);
     expect(headline({ metrics: { single: stats, multi: stats } })[0]).toBe(
       "single",
     );
@@ -33,22 +32,11 @@ describe("external performance references", () => {
     expect(ladderKey("randRead")).toBe("fio4k");
     expect(ladderKey("multi")).toBe("gzip1");
   });
-  it("shows measured fio separately and selects the rated direction without inventing a link speed", () => {
+  it("prefers fio and ignores historical link results", () => {
     const node = {
-      metrics: { randRead: stats, fio4k: stats, down4: stats, up: stats },
-      bandwidth: { up: 20 },
+      metrics: { copy: stats, randRead: stats, fio4k: stats, down: stats },
     };
-    expect(headline(node).slice(2)).toEqual(["fio4k", "up"]);
-    expect(utilization(node, "down4")).toBeUndefined();
-    expect(utilization(node, "up")?.text).toBe("150%");
-    expect(
-      utilization({ ...node, bandwidth: { down: 120 } }, "down4")?.text,
-    ).toBe("25%");
-    expect(
-      utilization({ ...node, bandwidth: { down: 0 } }, "down4"),
-    ).toBeUndefined();
-    expect(utilization(node, "up8")).toBeUndefined();
-    expect(utilization(node, "rtt")).toBeUndefined();
+    expect(headline(node)).toEqual(["gzip1", "copy", "fio4k"]);
     expect(percentile({ total: 10, ahead: 2, below: 8, estimated: true })).toBe(
       "约超 80%",
     );
@@ -77,5 +65,27 @@ describe("external performance references", () => {
     expect(percentile({ ahead: 999, below: 1, total: 1000 })).toBe("超 0.1%");
     expect(percentile({ ahead: 3933, total: 4040 })).toBe("约超 2%");
     expect(percentile({ ahead: 0, total: 0 })).toBe("—");
+  });
+});
+
+import { comparable, components, fraction, type Hardware } from "./hardware";
+describe("HQ reports", () => {
+  it("shows only measured GPUs and separates incompatible trends", () => {
+    const h: Hardware = {
+      at: 1,
+      version: "1",
+      mode: "standard",
+      scores: { cpu: 100, memory: 15, disk: 10, total: 125 },
+      pct: { cpu: 0 },
+    };
+    const gpu = { ...h, scores: { ...h.scores, gpu: 30, total: 155 } };
+    expect(components(h)).toEqual(["cpu", "memory", "disk"]);
+    expect(components(gpu)).toEqual(["cpu", "gpu", "memory", "disk"]);
+    expect(comparable(h, gpu, "total")).toBe(false);
+    expect(comparable(h, gpu, "cpu")).toBe(true);
+    expect(comparable(h, { ...h, version: "2" }, "cpu")).toBe(false);
+    expect(comparable(h, { ...h, mode: "deep" }, "disk")).toBe(false);
+    expect(fraction(h, "cpu")).toBe("分位 0%");
+    expect(fraction(h, "disk")).toBe("暂无分位");
   });
 });

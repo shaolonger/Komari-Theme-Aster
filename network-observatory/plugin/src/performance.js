@@ -48,6 +48,7 @@ const modules = {
 };
 const defaults = {
   enabled: false,
+  hq: true,
   autoUpdate: true,
   standardCpu: true,
   extended: false,
@@ -73,8 +74,12 @@ const defaults = {
   peakStart: 19,
   peakEnd: 24,
 };
+function activeModules(c) {
+  return c.modules.filter((m) => m !== "net");
+}
 function config(input, inventory) {
   const c = {
+    hq: input.hq === true,
     autoUpdate: input.autoUpdate !== false,
     standardCpu: input.standardCpu !== false,
     extended: input.extended === true,
@@ -130,7 +135,8 @@ function config(input, inventory) {
     if (Object.keys(pair).length) c.bandwidth[id] = pair;
   }
   c.light = c.light.filter((id) => c.nodes.includes(id));
-  if (c.enabled && (!c.nodes.length || !c.modules.length))
+  c.modules = activeModules(c);
+  if (c.enabled && (!c.nodes.length || (!c.modules.length && !c.hq)))
     throw new Error("请选择检测节点和项目");
   if (
     !["panel", "speed"].includes(input.network) ||
@@ -283,32 +289,20 @@ function summarize(rows, c, now, days) {
     for (const [k, v] of Object.entries(row.values)) {
       const mod =
         Object.keys(modules).find((m) => modules[m].includes(k)) || "net";
-      if (
-        !c.modules.includes(mod) ||
-        (mod === "net" &&
-          (c.network === "speed"
-            ? row.channel !== [c.city, c.carrier, c.family].join("/")
-            : row.channel))
-      )
-        continue;
-      const basis =
-        mod === "net"
-          ? row.channel
-            ? row.channel + "/" + row.basis
-            : "panel-v1"
-          : [
-              row.arch,
-              row.profile,
-              mod === "cpu"
-                ? row.cores + "c-" + row.threads + "t"
-                : k === "bw64"
-                  ? row.cores + "c-64M-rd"
-                  : k === "fio4k"
-                    ? row.fioVersion + "-256M-qd1"
-                    : mod === "ram"
-                      ? Math.max(1, Math.round(row.memory / 256)) + "x256M"
-                      : "direct-qd1",
-            ].join("/");
+      if (mod === "net" || !c.modules.includes(mod)) continue;
+      const basis = [
+        row.arch,
+        row.profile,
+        mod === "cpu"
+          ? row.cores + "c-" + row.threads + "t"
+          : k === "bw64"
+            ? row.cores + "c-64M-rd"
+            : k === "fio4k"
+              ? row.fioVersion + "-256M-qd1"
+              : mod === "ram"
+                ? Math.max(1, Math.round(row.memory / 256)) + "x256M"
+                : "direct-qd1",
+      ].join("/");
       const item = (series[k] ||= { basis, points: [] });
       // Newest first. Don't pool across upgrades, profiles or endpoints.
       if (item.basis === basis)
@@ -341,6 +335,10 @@ function summarize(rows, c, now, days) {
 function createPerformance(ctx, { route, auth, save }) {
   const directory = path.join(ctx.storageDir, "performance");
   fs.mkdirSync(directory, { recursive: true });
+  const hardware = require("./hardware.js").hardwareStore(
+    directory,
+    ctx.isMissingFile,
+  );
   const files = new Map(),
     cache = new Map(),
     transfers = new Map();
@@ -368,71 +366,18 @@ function createPerformance(ctx, { route, auth, save }) {
     cache.delete(uuid);
   }
   function observe(s, result) {
-    const c = s.perf?.config,
-      o = result.options || {};
+    const c = s.perf?.config;
     if (
-      !c?.enabled ||
-      !["ok", "partial"].includes(result.data.state) ||
-      c.network !== "speed" ||
-      !c.modules.includes("net") ||
-      !c.nodes.includes(result.nodeUuid) ||
-      o.city !== c.city ||
-      o.carrier !== c.carrier ||
-      o.family !== c.family
+      c?.enabled &&
+      c.hq !== false &&
+      c.nodes.includes(result.nodeUuid) &&
+      hardware.record(result)
     )
-      return;
-    const values = {};
-    for (const r of result.data.runs || []) {
-      if (
-        !["ok", "partial"].includes(r.state) ||
-        !["download", "upload"].includes(r.vpsDirection) ||
-        !Number.isFinite(r.bitsPerSecond) ||
-        r.bitsPerSecond < 0
-      )
-        continue;
-      const name = r.vpsDirection === "download" ? "down" : "up";
-      if (r.streams === 1) {
-        values[name] = r.bitsPerSecond / 1e6;
-        if (name === "down" && Number.isFinite(r.tcpRttMs))
-          values.rtt = r.tcpRttMs;
-        if (name === "up" && Number.isFinite(r.retransmits))
-          values.retransmits = r.retransmits;
-      } else if ([4, 8].includes(r.streams))
-        values[name + r.streams] = r.bitsPerSecond / 1e6;
-    }
-    if (
-      (values.div17 && values.div20) ||
-      (values.full17 && values.full20) ||
-      ((values.full17 || values.full20) &&
-        (data.threads !== data.cores ||
-          data.cores < 2 ||
-          data.profile === "light"))
-    )
-      throw new Error("基准版本或并发条件无效");
-    if (!Object.keys(values).length) return;
-    const basis = crypto
-      .createHash("sha256")
-      .update(
-        JSON.stringify([
-          result.operation,
-          result.source?.id,
-          o.endpoint?.id,
-          o.endpoint?.address,
-          o.seconds,
-          o.port,
-          o.warmupSeconds,
-          o.maxTrafficMiB,
-        ]),
-      )
-      .digest("hex")
-      .slice(0, 12);
-    append(result.nodeUuid, {
-      id: result.id,
-      at: Date.parse(result.completedAt),
-      channel: [c.city, c.carrier, c.family].join("/"),
-      basis,
-      values,
-    });
+      cache.delete(result.nodeUuid);
+  }
+  // Older public configurations did not explicitly consent to sharing HQ.
+  function shareHQ(c, admin) {
+    return c.hq === true || (admin && c.hq !== false);
   }
   function scope(s, admin) {
     const c = s.perf?.config;
@@ -472,6 +417,7 @@ function createPerformance(ctx, { route, auth, save }) {
       config: {
         ...defaults,
         ...s.perf?.config,
+        modules: activeModules(s.perf?.config || defaults),
         standardMemory:
           s.perf?.config.standardMemory ?? s.perf?.config.extended === true,
         bandwidth: Object.fromEntries(
@@ -552,7 +498,7 @@ function createPerformance(ctx, { route, auth, save }) {
       throw new Error("请先保存检测范围");
     const c = s.perf.config;
     if (!activeModules(c).length)
-      throw new Error("已选择复用三网测速，请在网络检测中运行相应方案");
+      throw new Error("请先启用本机实测项目，HQ 按独立方案运行");
     let queued = 0;
     for (const id of new Set(nodes)) {
       const task = s.perf.tasks[id];
@@ -564,9 +510,6 @@ function createPerformance(ctx, { route, auth, save }) {
     save(s);
     ctx.respond(res, 200, { queued });
   });
-  function activeModules(c) {
-    return c.modules.filter((m) => m !== "net" || c.network === "panel");
-  }
   function claim(s, w) {
     const p = s.perf,
       t = p?.tasks[w.id],
@@ -725,6 +668,7 @@ function createPerformance(ctx, { route, auth, save }) {
           entry = {
             days,
             at: now,
+            hq: c.hq !== false ? hardware.latest(id) : undefined,
             summary: summarize(rows, c, now, days).summary,
             profile: info?.profile,
             threads: info?.threads,
@@ -733,9 +677,7 @@ function createPerformance(ctx, { route, auth, save }) {
         }
         nodes[id] = {
           metrics: entry.summary,
-          ...(c.modules.includes("net") && c.bandwidth?.[id]
-            ? { bandwidth: c.bandwidth[id] }
-            : {}),
+          hq: shareHQ(c, admin) ? entry.hq : undefined,
           profile: entry.profile,
           threads: entry.threads,
           reference: ref.model(models.get(id)),
@@ -750,6 +692,7 @@ function createPerformance(ctx, { route, auth, save }) {
         timezone,
         peakStart,
         peakEnd,
+        localEnabled: activeModules(c).length > 0,
         network,
         city,
         carrier,
@@ -772,6 +715,9 @@ function createPerformance(ctx, { route, auth, save }) {
         if (dist) distributions[k] = dist;
       }
       ctx.respond(res, 200, {
+        hq: shareHQ(s.perf.config, admin)
+          ? hardware.history(id, admin)
+          : undefined,
         series,
         distributions,
         commit: ref.data.commit,
@@ -780,7 +726,11 @@ function createPerformance(ctx, { route, auth, save }) {
       });
     });
   }
-  return { claim, active, complete, observe, home, refresh };
+  function forget(uuid, roundId) {
+    hardware.remove(uuid, roundId);
+    cache.delete(uuid);
+  }
+  return { claim, active, complete, observe, forget, home, refresh };
 }
 module.exports = {
   createPerformance,

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ReportTiming, ReportTimingRule } from "@/services/reportObservatory";
 
 const defaultIntervals = [60, 120, 180, 240, 360, 480, 720, 1440];
-function todayInShanghai() {
+export function todayInShanghai() {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
   const get = (type: string) => parts.find(p => p.type === type)?.value || "";
   return `${get("year")}-${get("month")}-${get("day")}`;

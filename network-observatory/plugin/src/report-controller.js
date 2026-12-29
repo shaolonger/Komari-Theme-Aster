@@ -82,6 +82,11 @@ function registerReportController(ctx, native) {
     maxTargetsPerRound: 250,
     retention: { detailDays: 7, summaryDays: 90 },
   };
+  function projectHardware(result) {
+    if (result.data?.kind !== "nodequality-full") return;
+    try { native.measurements?.observe(native.read(), result); }
+    catch (err) { console.error("Aster performance projection", String(err)); }
+  }
   function completeAndProject(job, data, source) {
     if (data.kind === "route") data = { ...data, routeEvidence: routeFacts(data.hops || []) };
     const result = store.complete(job, data, source);
@@ -92,9 +97,8 @@ function registerReportController(ctx, native) {
       }
       try { homeRoutes.observe(result, projectionDepth === 0); }
       catch (e) { console.error("Aster homepage route projection:", String(e.message || e)); }
+      projectHardware(result);
       if (data.kind === "speed") {
-        try { native.measurements?.observe(native.read(),result); }
-        catch (err) { console.error("Aster performance projection",String(err)); }
         if (projectionDepth) {
           pendingSpeedProjections.set(job.roundId, { node: job.nodeUuid, id: job.roundId });
           return result;
@@ -1044,6 +1048,7 @@ function registerReportController(ctx, native) {
     if (!UUID.test(node || "") || !UUID.test(id || "")) throw new Error("报告标识无效");
     if (native.isRoundActive(s, node, id)) throw new Error("检测仍在进行，请先取消");
     if (!store.deleteFullRound(node, id)) { ctx.respond(res, 404, { error: "报告不存在" }); return; }
+    native.measurements?.forget(node, id);
     ctx.respond(res, 200, { ok: true });
   });
   route("POST", "/nodes/:uuid/rounds/:id/share", (req, res, s) => {
@@ -1157,7 +1162,46 @@ function registerReportController(ctx, native) {
     native.save(s);
     ctx.respond(res, 200, { ok: true });
   });
+  // Only replay retained reports in background slices. No archive scans on page loads.
+  const hardwareChecked = new Set(), hardwareQueue = new Map();
+  let hardwareTimer = null, hardwareRevision = -1;
+  function recoverHardware(s) {
+    const p = s.perf;
+    if (!p?.config.enabled || p.config.hq === false) return;
+    if (hardwareRevision !== p.revision) {
+      hardwareRevision = p.revision;
+      for (const id of p.config.nodes)
+        if (!hardwareChecked.has(id) && !hardwareQueue.has(id)) hardwareQueue.set(id, []);
+    }
+    if (hardwareTimer || !hardwareQueue.size) return;
+    const step = () => {
+      hardwareTimer = null;
+      const current = native.read();
+      const [uuid, rows] = hardwareQueue.entries().next().value;
+      try {
+        if (!rows.length) {
+          const page = store.list(uuid, "nodequality-full", { limit: 50 });
+          rows.push(...page.rounds.filter(r => r.completedAt && Date.parse(r.completedAt) >= Date.now()-90*86400000));
+        }
+        const item = rows.shift();
+        if (item) {
+          const result = store.get(uuid, item.id)?.measurements?.[0];
+          if (result) native.measurements?.observe(current,result);
+        }
+        if (!rows.length) { hardwareChecked.add(uuid); hardwareQueue.delete(uuid); }
+      } catch (error) {
+        hardwareQueue.delete(uuid);
+        console.error("Aster HQ history:", String(error));
+      }
+      recoverHardware(current);
+    };
+    hardwareTimer = later(() => {
+      if (!storageAlive()) return;
+      void native.lock(step).catch(error => { hardwareTimer = null; console.error("Aster HQ:",String(error)); });
+    }, 100);
+  }
   function tick(s) {
+    recoverHardware(s);
     state(s);
     const now = Date.now();
     let changed = false;
@@ -1332,7 +1376,7 @@ function registerReportController(ctx, native) {
     },
     progress: (job) => store.progress(job),
     receipt: store.receipt,
-    acceptLateFull: store.acceptLateFull,
+    acceptLateFull: (id, executor, data) => store.acceptLateFull(id, executor, data, projectHardware),
     updateFullReportUrl: store.updateFullReportUrl,
     capabilities,
   };

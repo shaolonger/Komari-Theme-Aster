@@ -52,7 +52,7 @@
 }
 .perf-tiles {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: max(3px, 0.9cqi);
   margin-block: var(--crystal-gap);
 }
@@ -106,7 +106,7 @@
 [data-perf="disk"] {
   --hue: #a95200;
 }
-[data-perf="net"] {
+[data-perf="gpu"] {
   --hue: #00776a;
 }
 [data-appearance="dark"] [data-perf="ram"] {
@@ -115,7 +115,7 @@
 [data-appearance="dark"] [data-perf="disk"] {
   --hue: #ffc563;
 }
-[data-appearance="dark"] [data-perf="net"] {
+[data-appearance="dark"] [data-perf="gpu"] {
   --hue: #55e4be;
 }
 .perf-card .perf-tiles [data-tone] {
@@ -160,6 +160,49 @@
 }
 .perf-tiles :is(strong, small) {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hq-card header a,
+.hq-card footer {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  white-space: nowrap;
+}
+.hq-card header a b {
+  font-size: 1.5em;
+}
+.hq-card header small {
+  color: var(--crystal-blue);
+  background: color-mix(in srgb, var(--crystal-blue) 10%, transparent);
+  padding: 0.2em 0.45em;
+  border-radius: 0.45em;
+  font-size: 0.9em;
+}
+.hq-card footer span {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.hq-card footer small,
+.hq-card footer time {
+  font-size: 0.95em;
+}
+.hq-card .perf-tiles span {
+  font-size: 0.9em;
+  padding-inline: 0.35em;
+}
+.hq-card .perf-tiles small {
+  font-size: max(9px, 0.95em);
+}
+.hq-card .perf-tiles a {
+  grid-template-columns: minmax(0, 1fr);
+}
+.hq-card .perf-tiles span {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }

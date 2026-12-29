@@ -1523,9 +1523,10 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     assert.equal(task.options.standardDisk,undefined);
     assert.equal((await poll()).body.task,null);
     assert.ok((await beat()).body.activeJobIds.includes(task.id));
-    assert.equal((await send("/performance-link",{id:task.id,mode:"down"})).body.payload.length,65536);
+    assert.equal((await send("/performance-link",{id:task.id,mode:"down"})).status,409);
+    assert.ok(!task.options.modules.includes("net"));
     const data={kind:"performance",state:"partial",profile:"light",memory:256,threads:1,arch:"aarch64",cores:1,
-      values:{gzip1:75,single:125,multi:125,copy:1.25,steal:0,down:4.6},skipped:["disk:space"]};
+      values:{gzip1:75,single:125,multi:125,copy:1.25,steal:0},skipped:["disk:space"]};
     const body={id:task.id,data};
     assert.equal((await f.invoke("POST",worker+"/result",body,false,false)).status,401);
     assert.equal((await f.invoke("POST",v2+"/workers/node/"+B+"/result",body,false,true)).status,409);
@@ -1534,7 +1535,7 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     assert.equal((await send("/result",body)).body.replay,true);
     const overview=(await f.invoke("GET",perf+"?days=7")).body;
     assert.equal(overview.nodes[A].metrics.steal.mid,0);
-    assert.deepEqual(overview.nodes[A].bandwidth,{down:100,up:50});
+    assert.equal(overview.nodes[A].bandwidth,undefined);
     assert.equal(overview.nodes[A].metrics.single.count,1);
     assert.ok(overview.nodes[A].ranks.gzip1.total>2500);
     assert.equal(overview.nodes[A].ranks.single,undefined);
@@ -1559,11 +1560,10 @@ test("performance is opt-in, worker-scoped, idempotent and private by default",a
     f.c.measurements.observe(current,sample);
     f.c.measurements.observe(current,{...sample,options:{...sample.options,city:"上海"}});
     const metrics=(await f.invoke("GET",perf+"?days=30")).body.nodes[A].metrics;
-    assert.equal(metrics.down.mid,52.1);
-    assert.equal(metrics.down.count,1);
+    assert.equal(metrics.down,undefined);
     assert.equal(metrics.single,undefined);
     const again=await fixture(f.root,[A,B],undefined,[A]);
-    assert.equal((await again.invoke("GET",perf)).body.nodes[A].metrics.down.mid,52.1);
+    assert.equal((await again.invoke("GET",perf)).body.nodes[A].metrics.down,undefined);
   }finally{f.close();}
 });
 
@@ -1591,7 +1591,7 @@ test("v3 benchmark selections round-trip through heartbeat, lease, summary and h
     assert.equal((await send("/result",{id:task.id,data})).status,200);
     const all=(await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes;
     assert.deepEqual(Object.keys(all),[A]);
-    assert.deepEqual(all[A].bandwidth,{down:200});
+    assert.equal(all[A].bandwidth,undefined);
     assert.ok(all[A].ranks.bw64.total>0);
     assert.equal(all[A].ranks.fio4k.estimated,true);
     const hist=(await f.invoke("GET",perf+"/"+A+"/history")).body;
@@ -1662,5 +1662,67 @@ test("performance daily slots run once and CPU references require an exact model
     assert.equal((await poll()).operation,"performance");
     assert.ok(task.due>Date.now());
     assert.equal(await poll(),null);
+  } finally { f.close(); }
+});
+
+test("HQ reuses the most recent scored round and limits guest fields to selected public VPS", async()=>{
+  const f=await fixture(undefined,[A,B],undefined,[A]);
+  const perf=v2+"/performance";
+  try {
+    const initial=(await f.invoke("GET",perf+"/settings")).body;
+    const config={...initial.config,enabled:true,modules:[],nodes:[A,B],hq:true};
+    assert.equal((await f.invoke("PUT",perf+"/settings",{revision:0,config})).status,200);
+    const raw={Head:{IP:"sensitive",Version:"v2026-12-12"},CPU:{model:"sensitive",benchmarks:{geekbench5:{single:531,multi:516}}},
+      Benchmark:{total:16557,cpu:7416,gpu:null,disk:1237,memory:7904,total_pct:1.1,cpu_pct:0,disk_pct:102},
+      Disk:{benchmarks:{fio:{randread:{"4K_q1":{iops:168,bw:673}}}}},Memory:{benchmarks:{latency_ns:228}}};
+    const item={nodeUuid:A,id:crypto.randomUUID(),roundId:crypto.randomUUID(),completedAt:new Date().toISOString(),options:{checks:["hardware_quality"]},
+      data:{kind:"nodequality-full",state:"partial",sections:{"hardware_quality.json":JSON.stringify(raw)}}};
+    const insert = x=>f.c.measurements.observe(f.c.read(),x);
+    insert(item); insert(item);
+    insert({...item,id:crypto.randomUUID(),options:{hardwareMode:"fast"}});
+    insert({...item,id:crypto.randomUUID(),data:{...item.data,sections:{"hardware_quality.json":"{"}}});
+    insert({...item,id:crypto.randomUUID(),data:{...item.data,state:"failed"}});
+    const hq=(await f.invoke("GET",perf)).body.nodes[A].hq;
+    assert.deepEqual([hq.scores.total,hq.pct.total,hq.pct.cpu,hq.pct.disk,hq.scores.gpu,hq.single,hq.iops,hq.latency],[16557,1.1,0,undefined,undefined,531,168,228]);
+    assert.equal(JSON.stringify(hq).includes("sensitive"),false);
+    assert.deepEqual((await f.invoke("GET",v2+"/public/performance",{},false)).body.nodes,{});
+    config.publish=true;
+    await f.invoke("PUT",perf+"/settings",{revision:1,config});
+    const history=(await f.invoke("GET",v2+"/public/performance/"+A+"/history",{},false)).body;
+    assert.equal(history.hq.length,1);
+    assert.equal(history.hq[0].io[0][0],673);
+    assert.equal(JSON.stringify(history).includes("sensitive"),false);
+    assert.equal((await f.invoke("GET",perf+"/"+A+"/history")).body.hq[0].model,"sensitive");
+    assert.equal((await f.invoke("GET",v2+"/public/performance/"+B+"/history",{},false)).status,404);
+    f.c.measurements.forget(A,item.roundId);
+    assert.equal((await f.invoke("GET",perf)).body.nodes[A].hq,undefined);
+    assert.deepEqual((await f.invoke("GET",perf+"/"+A+"/history")).body.hq,[]);
+  } finally { f.close(); }
+});
+
+test("hardware-only plan delivers an HQ score via worker poll, survives restart and follows deletion",async()=>{
+  const f=await fixture();
+  try {
+    const perf=v2+"/performance";
+    const {config}= (await f.invoke("GET",perf+"/settings")).body;
+    Object.assign(config,{enabled:true,hq:true,nodes:[A],modules:[]});
+    assert.equal((await f.invoke("PUT",perf+"/settings",{config,revision:0})).status,200);
+    const worker=v2+"/workers/node/"+A;
+    await f.invoke("POST",worker+"/heartbeat",{version:"1.23.0",tools:[],features:["report-v3","nodequality-full"]},false,true);
+    const module={module:"nodequality-full",family:"auto",checks:["hardware_quality"],hardwareMode:"standard",networkMode:"standard",timeoutMinutes:120,
+      timing:{type:"rules",rules:[{type:"every-days",days:30,time:"04:00",timezone:"Asia/Shanghai",startDate:"2026-01-01"}]}};
+    const saved=await f.invoke("POST",v3+"/suites",{revision:0,clients:[A],modules:[module]});
+    assert.equal(saved.status,200,JSON.stringify(saved.body));
+    const started=await f.invoke("POST",v3+"/suites/"+saved.body.suite.id+"/run");
+    const task=(await f.invoke("GET",worker+"/poll",{},false,true)).body.task;
+    assert.deepEqual(task.options.checks,["hardware_quality"]);
+    const data={kind:"nodequality-full",state:"ok",checks:task.options.checks,exitCode:0,sections:{
+      "hardware_quality.json":JSON.stringify({Benchmark:{total:17100,cpu:7300,memory:8100,disk:1200,gpu:500}})}};
+    assert.equal((await f.invoke("POST",worker+"/result",{id:task.id,data},false,true)).status,200);
+    assert.equal((await f.invoke("GET",perf)).body.nodes[A].hq.scores.total,17100);
+    const reopened=await fixture(f.root);
+    assert.equal((await reopened.invoke("GET",perf)).body.nodes[A].hq.scores.gpu,500);
+    assert.equal((await reopened.invoke("DELETE",v3+"/nodes/"+A+"/rounds/"+started.body.rounds[0])).status,200);
+    assert.equal((await reopened.invoke("GET",perf)).body.nodes[A].hq,undefined);
   } finally { f.close(); }
 });

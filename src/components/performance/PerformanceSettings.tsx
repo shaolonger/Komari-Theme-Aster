@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, lazy, Suspense } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useStudioNavigation } from "../settings/SettingsStudio";
@@ -13,7 +13,13 @@ import {
 } from "./metrics";
 import "./workspace.css";
 
+const Plans = lazy(() =>
+  import("../network/ReportPlanPanel").then((m) => ({
+    default: m.ReportPlanPanel,
+  })),
+);
 type Config = {
+  hq?: boolean;
   enabled: boolean;
   autoUpdate: boolean;
   standardCpu: boolean;
@@ -63,7 +69,7 @@ const path = "performance/settings";
 const cacheKey = ["performance-settings"];
 export default function PerformanceSettings({ visible }: { visible: boolean }) {
   const navigate = useStudioNavigation();
-  const [batch, setBatch] = useState<Bandwidth>({});
+  const [plans, showPlans] = useState(false);
   const client = useQueryClient();
   const settings = useQuery({
     queryKey: cacheKey,
@@ -80,47 +86,19 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
   if (!data) return <p>{settings.error?.message || "正在读取设置…"}</p>;
   const c = draft?.config ?? data.config;
   const modern = c.bandwidth != null;
-  const withRates = modern && c.modules.includes("net");
   const matches = data.nodes.filter((n) =>
     [n.name, n.group, n.uuid]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
-  const active = c.modules.some((m) => m !== "net" || c.network === "panel");
+  const active = c.modules.some((m) => m in groups);
   const configured = data.nodes.filter((n) => c.nodes.includes(n.uuid));
   const update = (patch: Partial<Config>) =>
     edit({
       revision: draft?.revision ?? data.revision,
       config: { ...c, ...patch },
     });
-  function rateInput(key: "down" | "up", node?: Settings["nodes"][number]) {
-    const pair = node ? c.bandwidth?.[node.uuid] : batch;
-    return (
-      <input
-        className="pf-limit"
-        aria-label={
-          (node?.name ?? "批量") +
-          (key === "down" ? " 额定下行" : " 额定上行") +
-          " Mbps"
-        }
-        type="number"
-        min={0.01}
-        max={1000000}
-        step="any"
-        placeholder="未设"
-        value={pair?.[key] ?? ""}
-        onChange={(e) => {
-          const next = { ...pair };
-          if (e.target.value) next[key] = Number(e.target.value);
-          else delete next[key];
-          if (node)
-            update({ bandwidth: { ...c.bandwidth, [node.uuid]: next } });
-          else setBatch(next);
-        }}
-      />
-    );
-  }
   async function submit(type: "save" | "run" | "reference", body: unknown) {
     if (busy) return;
     work(true);
@@ -164,6 +142,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
   }
   function toggle(
     k:
+      | "hq"
       | "enabled"
       | "autoUpdate"
       | "standardCpu"
@@ -227,18 +206,49 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
         </div>
         <div className="pf-row">
           <p>
-            与网络观测共用探测器。
-            {modern
-              ? "独立内存与磁盘基准需探测器 v1.22.0 或以上。"
-              : "请升级网络观测插件至 1.32.0 或以上以配置分项基准和额定带宽。"}
-            默认仅管理员可见，公开后访客可见所选公开节点的额定带宽和近 30
-            天历史。
+            默认仅管理员可见。公开后访客可查看所选公开节点的成绩与趋势。HQ
+            需要插件 1.33.0 及以上。
           </p>
           <button type="button" onClick={() => navigate("agents")}>
             管理探测器 →
           </button>
         </div>
         <section>
+          <div className="pf-row">
+            <h3>硬件质量检测 · HQ</h3>
+            {c.hq != null && toggle("hq", "优先展示 NodeQuality 硬件报告")}
+          </div>
+          <p>
+            自动复用参与节点的标准或深度硬件成绩。最近 90
+            天内无有效评分时显示本机实测。可取消全部本机实测项目，仅展示 HQ。
+          </p>
+          <p>
+            已有硬件检测方案的节点无需重复创建。下方方案与网络观测共用，单独保存并执行。新方案默认每
+            30 天一次，需手动选择 VPS。
+          </p>
+          <p>
+            完整检测以 root 运行，消耗 CPU 和磁盘并向 NodeQuality
+            上传报告。探测器 1.23.0 在内存低于 768 MiB、可用内存不足 512
+            MiB、工作目录不足 1.5 GiB 或负载过高时跳过标准与深度测试。低配置 VPS
+            建议只用本机轻量实测。
+          </p>
+          <div className="pf-tools">
+            <button
+              type="button"
+              aria-expanded={plans}
+              onClick={() => showPlans(!plans)}
+            >
+              {plans ? "收起方案" : "管理 HQ 检测方案"}
+            </button>
+          </div>
+          {plans && visible && (
+            <Suspense fallback={<p>正在读取方案…</p>}>
+              <Plans hardwareOnly />
+            </Suspense>
+          )}
+        </section>
+        <details>
+          <summary>补充参考 · Spare Cores</summary>
           <div className="pf-row">
             <h3>性能参考库 · Spare Cores</h3>
             {data.reference?.commit && (
@@ -282,9 +292,9 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
           ) : (
             <p>请更新网络观测插件至 1.31.0 或更高版本以使用行业参考库。</p>
           )}
-        </section>
+        </details>
         <section>
-          <h3>实测项目</h3>
+          <h3>本机实测项目 · 支持轻量模式</h3>
           <div className="pf-tools">
             {(Object.keys(groups) as Group[]).map((m) => (
               <label key={m}>
@@ -341,44 +351,9 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
               "standardDisk",
               "磁盘行业实测 · 额外写入 256 MiB 临时文件，使用 fio 3.x 执行 4K QD1 直读约 12 秒。仅标准模式，需可用内存 512 MiB、磁盘余量 1 GiB。工作集与公开单盘样本不同，排名为估算。",
             )}
-          {c.modules.includes("net") && (
-            <>
-              <div className="pf-tools">
-                <label>
-                  网络来源
-                  <select
-                    value={c.network}
-                    onChange={(e) =>
-                      update({ network: e.target.value as Config["network"] })
-                    }
-                  >
-                    <option value="panel">面板短传</option>
-                    <option value="speed">复用三网测速</option>
-                  </select>
-                </label>
-                {c.network === "speed" && (
-                  <>
-                    {select("city", ["北京", "上海", "广州"])}
-                    {select("carrier", ["电信", "联通", "移动"])}
-                    {select("family", ["4", "6"])}
-                  </>
-                )}
-              </div>
-              {c.network === "panel" ? (
-                toggle(
-                  "linkAccepted",
-                  "允许每轮向当前面板上传和下载各 64 KiB，含建连耗时，另计协议开销。",
-                )
-              ) : (
-                <p>
-                  仅采集所选线路后续产生的测速结果，不额外发起测速。请在网络观测中配置对应的三网测速方案。
-                </p>
-              )}
-            </>
-          )}
         </section>
         <section>
-          <h3>检测时刻与高峰时段</h3>
+          <h3>本机实测时刻与高峰时段</h3>
           <div className="pf-tools">
             {active && toggle("scheduled", "每日定时实测")}
             {select("timezone", data.zones)}
@@ -472,32 +447,6 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
               </button>
             </div>
           </div>
-          {withRates && (
-            <>
-              <p>
-                额定带宽（Mbps）按购买规格分别填写。利用率 = 该方向实测中位数 ÷
-                额定带宽。留空仅显示实测。面板短传含建连耗时，建议优先复用三网测速。
-              </p>
-              <div className="pf-tools">
-                <label>下行 {rateInput("down")}</label>
-                <label>上行 {rateInput("up")}</label>
-                <button
-                  type="button"
-                  disabled={!configured.length || !Object.keys(batch).length}
-                  onClick={() => {
-                    const bandwidth = { ...c.bandwidth };
-                    configured.forEach(({ uuid }) => {
-                      bandwidth[uuid] = { ...bandwidth[uuid], ...batch };
-                    });
-                    update({ bandwidth });
-                  }}
-                >
-                  填入全部已选节点（{configured.length} 台）
-                </button>
-                <small>只覆盖已填写的方向，保存后生效。</small>
-              </div>
-            </>
-          )}
           <div className="pf-scroll">
             <table>
               <thead>
@@ -505,13 +454,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   <th>节点</th>
                   <th>分组</th>
                   <th>探测器</th>
-                  <th>强制轻量</th>
-                  {withRates && (
-                    <>
-                      <th>额定下行</th>
-                      <th>额定上行</th>
-                    </>
-                  )}
+                  <th>本机强制轻量</th>
                   <th>最近本机检测</th>
                   <th>操作</th>
                 </tr>
@@ -568,7 +511,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                     </td>
                     <td>
                       <input
-                        aria-label={n.name + " 强制轻量"}
+                        aria-label={n.name + " 本机强制轻量"}
                         type="checkbox"
                         disabled={!c.nodes.includes(n.uuid)}
                         checked={
@@ -579,12 +522,6 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                         }
                       />
                     </td>
-                    {withRates && (
-                      <>
-                        <td>{rateInput("down", n)}</td>
-                        <td>{rateInput("up", n)}</td>
-                      </>
-                    )}
                     <td>{lastState(n.last)}</td>
                     <td>
                       <button
@@ -629,7 +566,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
             disabled={!active || !!draft || !c.enabled || !configured.length}
             onClick={() => submit("run", { nodes: c.nodes })}
           >
-            实测全部已选节点
+            本机实测全部已选节点
           </button>
           <Link to="/performance">性能天梯 →</Link>
         </div>

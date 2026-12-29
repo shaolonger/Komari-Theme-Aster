@@ -18,7 +18,7 @@ const files = [
   ["src/model.js", resolve(plugin, "src/model.js")],
   ["src/spare-cores.json", resolve(plugin, "src/spare-cores.json")],
   ["docs/performance.md", resolve(root, "docs/performance.md")],
-  ...["performance", "spare-cores", "stance", "json-state", "native-queue-state", "catalog", "native-model", "native-controller", "globalping", "route-enrichment", "route-evidence", "website-catalog", "round-store", "retention-store", "report-catalog", "report-model", "report-controller", "report-assets", "home-routes", "home-speeds", "report-resources", "report-share", "bgp"].map((name) => [`src/${name}.js`, resolve(plugin, `src/${name}.js`)]),
+  ...["performance", "hardware", "spare-cores", "stance", "json-state", "native-queue-state", "catalog", "native-model", "native-controller", "globalping", "route-enrichment", "route-evidence", "website-catalog", "round-store", "retention-store", "report-catalog", "report-model", "report-controller", "report-assets", "home-routes", "home-speeds", "report-resources", "report-share", "bgp"].map((name) => [`src/${name}.js`, resolve(plugin, `src/${name}.js`)]),
   ["src/timezones.json", resolve(plugin, "src/timezones.json")],
   ["src/home-diagnostics.js", resolve(plugin, "src/home-diagnostics.js")],
   ["runner/aster-network-observatory-http.service", resolve(root, "network-observatory/runner/aster-network-observatory-http.service")],

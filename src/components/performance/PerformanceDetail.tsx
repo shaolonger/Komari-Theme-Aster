@@ -1,12 +1,11 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
-import { usePingMini } from "@/hooks/usePingMini";
+import { HardwareDetail } from "./HardwareDetail";
 import { useNodeMeta } from "@/hooks/useNode";
 import { api, useHistory, usePerformance } from "./api";
 import {
   change,
-  channel,
   fmt,
   groups,
   keys,
@@ -15,7 +14,6 @@ import {
   measures,
   headline,
   measurementHint,
-  utilization,
   diskNote,
   percentile,
   rankSummary,
@@ -145,7 +143,6 @@ export default function PerformanceDetail({
     history = useHistory(uuid),
     data = overview.data;
   const model = useNodeMeta(uuid)?.cpu_name;
-  const ping = usePingMini(uuid);
   const node = data?.nodes[uuid];
   if (!data || !node)
     return (
@@ -179,7 +176,6 @@ export default function PerformanceDetail({
       ? (series?.points.slice(0, stats?.count).reverse() ?? [])
       : [];
   const rank = node.ranks?.[active];
-  const usage = utilization(node, active);
   const distribution =
     history.data?.commit === data.reference?.commit
       ? history.data?.distributions?.[active]
@@ -203,10 +199,49 @@ export default function PerformanceDetail({
       setBusy(false);
     }
   }
+  const hardware = (
+    <>
+      {" "}
+      {node.hq &&
+        (history.data?.hq?.length ? (
+          <HardwareDetail
+            rows={history.data.hq}
+            initial={initial}
+            uuid={uuid}
+            model={model}
+          />
+        ) : (
+          <p>{history.error?.message || "正在读取 HQ 明细…"}</p>
+        ))}
+      {data.localEnabled === false && !node.hq && (
+        <p>暂无有效 HQ 成绩，请确认 NodeQuality 已完成标准或深度硬件检测。</p>
+      )}
+    </>
+  );
+  if (data.localEnabled === false)
+    return (
+      <div className="pf">
+        {hardware}
+        <div className="pf-tools">
+          <button
+            onClick={() => {
+              void overview.refetch();
+              void history.refetch();
+            }}
+          >
+            刷新
+          </button>
+          <Link to={"/performance?metric=model&node=" + uuid}>
+            Spare Cores 型号参考 ↗
+          </Link>
+        </div>
+      </div>
+    );
   return (
     <div className="pf">
+      {hardware}
       <div className="pf-row">
-        <h2>性能实测</h2>
+        <h2>本机实测与 Spare Cores 参考</h2>
         <div className="pf-tools">
           {[7, 30].map((n) => (
             <button
@@ -228,7 +263,7 @@ export default function PerformanceDetail({
           </button>
           {admin && (
             <button disabled={busy} onClick={run}>
-              立即实测
+              运行本机实测
             </button>
           )}
           <Link
@@ -285,35 +320,10 @@ export default function PerformanceDetail({
             <b>{ref ? "#" + ref.rank + " / " + ref.total : "型号未收录"}</b>
           </Link>
         </div>
-        {usage && (
-          <div className="pf-usage">
-            <b>{usage.caption}</b>
-            <progress
-              max={100}
-              value={Math.min(100, usage.percent)}
-              aria-label={usage.caption}
-            />
-            <small>
-              {channel(data)} ·{" "}
-              {data.network === "panel"
-                ? "短传包含建连时间，不能代表端口峰值。"
-                : "反映当前线路的实测吞吐。"}
-              {usage.percent > 100 &&
-                " 实测超过额定值，请核对带宽设置或突发能力。"}
-            </small>
-          </div>
-        )}
         {rank?.estimated && <p>{diskNote}</p>}
-        {stats &&
-          !usage &&
-          !rank &&
-          (headline(node).includes(active) ||
-            active.startsWith("down") ||
-            active.startsWith("up")) && (
-            <p>
-              {measurementHint(active, node.profile === "light", data.network)}
-            </p>
-          )}
+        {stats && !rank && headline(node).includes(active) && (
+          <p>{measurementHint(active, node.profile === "light")}</p>
+        )}
         {stats && rank && distribution && (
           <div className="pf-distribution">
             <div className="pf-row">
@@ -394,7 +404,7 @@ export default function PerformanceDetail({
                   <th>平峰</th>
                   <th>高峰</th>
                   <th>变化</th>
-                  <th>行业参考 / 利用率</th>
+                  <th>行业参考</th>
                 </tr>
               </thead>
               {primary.map((m) => {
@@ -404,13 +414,11 @@ export default function PerformanceDetail({
                     <tr>
                       <th colSpan={6}>
                         {groups[g]} ·{" "}
-                        {g === "net"
-                          ? channel(data)
-                          : g === "cpu"
-                            ? "单核优先"
-                            : g === "ram"
-                              ? "内存缓冲区"
-                              : "直读写 QD1"}
+                        {g === "cpu"
+                          ? "单核优先"
+                          : g === "ram"
+                            ? "内存缓冲区"
+                            : "直读写 QD1"}
                       </th>
                     </tr>
                     {keys
@@ -420,8 +428,7 @@ export default function PerformanceDetail({
                           (node.metrics[k] || k === m || k === active),
                       )
                       .map((k) => {
-                        const s = node.metrics[k],
-                          rate = utilization(node, k);
+                        const s = node.metrics[k];
                         return (
                           <tr
                             key={k}
@@ -442,13 +449,10 @@ export default function PerformanceDetail({
                             <td>{change(s)}</td>
                             <td
                               title={
-                                rate?.caption ??
-                                (node.ranks?.[k] && rankSummary(node.ranks[k]))
+                                node.ranks?.[k] && rankSummary(node.ranks[k])
                               }
                             >
-                              {rate
-                                ? "达 " + rate.text
-                                : percentile(node.ranks?.[k])}
+                              {percentile(node.ranks?.[k])}
                             </td>
                           </tr>
                         );
@@ -480,17 +484,8 @@ export default function PerformanceDetail({
             平峰 {stats?.dayCount ?? 0} 次 · 高峰 {stats?.peakCount ?? 0}{" "}
             次。变化为高峰相对平峰的中位数变化，基准为零时留空。
           </p>
-          {stats && !rank && !usage && (
+          {stats && !rank && (
             <small>此项仅展示本机实测，没有同口径的行业排名。</small>
-          )}
-          {measures[active][0] === "net" && (
-            <p>
-              主页 Ping · 最近一小时丢包{" "}
-              {ping.loss == null ? "—" : fmt(ping.loss) + "%"}　
-              <Link to={"/instance/" + uuid + "?focus=ping"}>
-                查看各线路趋势 →
-              </Link>
-            </p>
           )}
           <details>
             <summary>如何解读这些数据</summary>
@@ -503,12 +498,7 @@ export default function PerformanceDetail({
               秒的等待占比。
             </p>
             <p>
-              {data.network === "panel"
-                ? "面板短传为 64 KiB HTTP 请求的有效吞吐，含建连时间。极差取三次请求的最大耗时减最小耗时，不能代表端口峰值带宽。"
-                : "网络使用已配置线路的新测速样本，只保留当前端点与参数的结果。请从网络检测运行对应测速方案。"}
-            </p>
-            <p>
-              只统计当前测试条件下的有效结果。设备、探测模式、网络目标变化后，单独统计新条件下的记录。未启用或跳过的项目留空。
+              只统计当前测试条件下的有效结果。设备、探测模式变化后，单独统计新条件下的记录。未启用或跳过的项目留空。
             </p>
           </details>
           {admin && (
