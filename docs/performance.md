@@ -1,6 +1,6 @@
 # VPS 性能观测
 
-从主题 **1.54.0**、网络观测插件 **1.34.0**、探测器 **1.24.0** 起，性能观测只运行 [xykt/HardwareQuality](https://github.com/xykt/HardwareQuality)（HQ）。方案、队列和成绩独立于网络观测。探测器沿用已有节点凭证。
+从主题 **1.54.1**、网络观测插件 **1.34.0**、探测器 **1.24.0** 起，性能观测只运行 [xykt/HardwareQuality](https://github.com/xykt/HardwareQuality)（HQ）。方案、队列和成绩独立于网络观测。探测器沿用已有节点凭证。
 
 ## 升级与首次运行
 

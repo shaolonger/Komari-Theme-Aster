@@ -101,15 +101,22 @@ spec.loader.exec_module(agent)
 assert agent.worker_capacity() == 1
 
 if OPENRC:
-    # Exercise the installed lite worker in its real 128 MiB cgroup.
-    with tempfile.TemporaryDirectory() as folder:
-        sample = agent.native.performance({"profile": "standard", "modules": ["cpu", "ram", "disk"],
-                                           "diskAccepted": True}, folder, None)
-        assert sample["profile"] == "light" and sample["threads"] == 1, sample
+    # The installed HQ worker must honor the real container limit before
+    # downloading the script, creating a workspace or starting a benchmark.
+    assert not hasattr(agent.native, "performance")
+    total, available, _ = agent.native.performance_capacity()
+    assert 0 <= available <= total <= 128 and total > 0, (total, available)
+    with tempfile.TemporaryDirectory() as folder, patch.object(agent.native, "download") as download:
+        for mode in ("standard", "deep"):
+            try:
+                agent.native.hardware_quality({"mode": mode, "timeoutMinutes": 30}, folder)
+            except ValueError as error:
+                assert "768 MiB" in str(error), error
+            else:
+                raise AssertionError("HQ must skip a 128 MiB worker")
+        download.assert_not_called()
         assert not list(Path(folder).iterdir())
-        if sample["memory"] and "cpu:memory" not in sample["skipped"]:
-            assert sample["values"]["single"] > 0 and "sustained" not in sample["values"], sample
-        print("Installed performance worker:", sample)
+        print("HQ skipped both modes under the installed worker's memory limit:", total, "MiB")
 
 
 def configure(probe="", reuse=False):
