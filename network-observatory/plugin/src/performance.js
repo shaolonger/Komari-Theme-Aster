@@ -147,11 +147,41 @@ function createPerformance(ctx, { route, save }) {
     if (t && w.role === "node")
       t.preparation = { at: Date.now(), message: M.text(message, 200) };
   }
+  // Pre-1.35.1 queued tasks persisted only their 75-minute deadline.
+  const requestedAt = (q) => q.requestedAt ?? q.waitUntil - 75 * 60000;
   function waiting(s, id, now) {
-    const at = state(s).tasks[id]?.preparation?.at;
+    const t = state(s).tasks[id],
+      at = t?.preparation?.at;
+    // A previous attempt (including an old runner's refusal) cannot satisfy
+    // a fresh request. Give the worker a heartbeat to verify new tools.
+    if (s.workers["node:" + id]?.features?.includes("hq-wakeup"))
+      return (
+        prepareHQ(s, { key: "node:" + id, id, role: "node" }) &&
+        (!at ||
+          !t.manual ||
+          t.manual.until <= now ||
+          at < requestedAt(t.manual) ||
+          now - at < 45000)
+      );
     return (
       prepareHQ(s, { key: "node:" + id, id, role: "node" }) &&
       (!at || now - at > 3600000 || now - at < 45000)
+    );
+  }
+  function enqueue(s, id, planId, now) {
+    const fast = s.workers["node:" + id]?.features?.includes("hq-wakeup");
+    const waitUntil = waiting(s, id, now) ? now + (fast ? 5 : 75) * 60000 : now;
+    return { planId, requestedAt: now, waitUntil, until: waitUntil + 600000 };
+  }
+  function wakeHQ(s, w) {
+    if (w.role !== "node") return false;
+    const t = state(s).tasks[w.id],
+      now = Date.now();
+    return (
+      t?.manual?.waitUntil > now &&
+      (!t.preparation || t.preparation.at < requestedAt(t.manual)) &&
+      !(s.maintenance?.[w.key]?.until > now) &&
+      prepareHQ(s, w)
     );
   }
   function settings(s) {
@@ -166,7 +196,12 @@ function createPerformance(ctx, { route, save }) {
       reference: reference.info(),
       nodes: s.inventory.map((n) => {
         const w = s.workers["node:" + n.uuid],
-          t = tasks[n.uuid];
+          t = tasks[n.uuid],
+          maintenance = s.maintenance?.["node:" + n.uuid],
+          preparing = maintenance?.prepareHQ && maintenance.until > now,
+          queued = t?.manual?.until > now,
+          pending =
+            queued && now < t.manual.waitUntil && waiting(s, n.uuid, now);
         return {
           uuid: n.uuid,
           name: n.name,
@@ -176,17 +211,35 @@ function createPerformance(ctx, { route, save }) {
           autoUpdate: s.updatePolicies?.["node:" + n.uuid]?.enabled === true,
           canPrepare: w?.features?.includes("hq-prepare") === true,
           preparation: t?.preparation,
+          waitUntil: pending ? t.manual.waitUntil : undefined,
+          fastPreparation: w?.features?.includes("hq-wakeup") === true,
+          maintenance:
+            queued &&
+            s.updates?.["node:" + n.uuid]?.state === "waiting" &&
+            Date.parse(s.updates["node:" + n.uuid].at) >= requestedAt(t.manual)
+              ? s.updates["node:" + n.uuid].message
+              : undefined,
           missing: HQ_TOOLS.filter((tool) => !w?.tools?.includes(tool)),
           online: !!w && now - w.seenAt < 90000,
           phase:
             t?.lease?.until > now
               ? "running"
-              : t?.manual?.until > now
-                ? waiting(s, n.uuid, now) && now < t.manual.waitUntil
+              : preparing
+                ? "installing"
+                : pending
                   ? "preparing"
-                  : "queued"
-                : "idle",
-          last: t?.last,
+                  : queued
+                    ? "queued"
+                    : "idle",
+          last:
+            t?.manual && !queued && !preparing
+              ? {
+                  at: t.manual.until,
+                  state: "failed",
+                  diagnostic:
+                    "队列已超时，探测器未领取任务，请检查在线状态及占用情况",
+                }
+              : t?.last,
           nextAt:
             t?.due && Object.keys(t.due).length
               ? Math.min(...Object.values(t.due))
@@ -264,8 +317,7 @@ function createPerformance(ctx, { route, save }) {
       const t = (p.tasks[id] ||= { due: {} });
       if (t.lease?.until > now || t.manual?.until > now || t.cooldown > now)
         continue;
-      const waitUntil = waiting(s, id, now) ? now + 75 * 60000 : now;
-      t.manual = { planId, waitUntil, until: waitUntil + 600000 };
+      t.manual = enqueue(s, id, planId, now);
       queued++;
     }
     if (queued) save(s);
@@ -305,18 +357,14 @@ function createPerformance(ctx, { route, save }) {
       if (changed) save(s);
       return null;
     }
-    // Keep the due run while the hourly updater is preparing this node.
+    // Keep the due run while the updater is preparing this node.
     // Bound the wait even if another identity blocks host maintenance.
     if (
       waiting(s, w.id, now) &&
       (!t.manual || t.manual.until <= now || now < t.manual.waitUntil)
     ) {
       if (!t.manual || t.manual.until <= now) {
-        t.manual = {
-          planId: chosen.id,
-          waitUntil: now + 75 * 60000,
-          until: now + 85 * 60000,
-        };
+        t.manual = enqueue(s, w.id, chosen.id, now);
         changed = true;
       }
       if (changed) save(s);
@@ -399,6 +447,7 @@ function createPerformance(ctx, { route, save }) {
     home,
     refresh,
     checkHQ,
+    wakeHQ,
     prepareHQ,
     prepared,
   };

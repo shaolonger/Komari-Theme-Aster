@@ -111,7 +111,7 @@ if OPENRC:
             try:
                 agent.native.hardware_quality({"mode": mode, "timeoutMinutes": 30}, folder)
             except ValueError as error:
-                assert "768 MiB" in str(error), error
+                assert "192 / 96 MiB" in str(error), error
             else:
                 raise AssertionError("HQ must skip a 128 MiB worker")
         download.assert_not_called()
@@ -223,7 +223,7 @@ if OPENRC:
         try:
             updater.prepare_hq(agent.native)
         except ValueError as error:
-            assert "768 MiB" in str(error), error
+            assert "192 / 96 MiB" in str(error), error
         else:
             raise AssertionError("HQ preparation must skip a 128 MiB worker")
         install.assert_not_called()

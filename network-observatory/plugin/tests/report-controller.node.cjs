@@ -1662,3 +1662,76 @@ test("HQ preparation honors old plans, per-node exclusion, disable and the bound
     assert.equal((await pollHQ(f)).operation,"hardware-quality");
   } finally {Date.now=original;f.close();}
 });
+
+test("HQ wakes an authorized worker on demand, exposes active installation and accepts partial Sysbench data",async()=>{
+  const f=await fixture();
+  const beat=()=>signalHQ(f,["hardware-quality","hq-prepare","hq-wakeup"]);
+  const info=async()=>(await f.invoke("GET",hp+"/settings")).body.nodes[0];
+  const post=body=>f.invoke("POST",workerHQ+"/maintenance",body,false,true);
+  const original=Date.now;
+  try {
+    await beat();
+    await f.invoke("PUT",workerHQ+"/update-policy",{enabled:true});
+    const saved=await saveHQ(f,{plans:[{...hqPlan(),prepare:true}]});
+    assert.equal((await beat()).body.wakeHQ,false);
+    await runHQ(f,saved.body.config.plans[0]);
+    assert.equal((await beat()).body.wakeHQ,true);
+    assert.equal((await info()).phase,"preparing");
+    assert.ok((await info()).waitUntil<=Date.now()+300000);
+    const {version}=require("../src/runner-release.json");
+    const {lease}=(await post({action:"claim",version,automatic:true,prepareHQ:true})).body;
+    assert.equal((await info()).phase,"installing");
+    assert.equal((await beat()).body.wakeHQ,false);
+    assert.equal(await pollHQ(f),null);
+    await post({action:"release",lease,state:"ok",message:"ok",hqPreparation:"partial"});
+    assert.equal((await beat()).body.wakeHQ,false);
+    Date.now=()=>original()+50000;
+    const task=await pollHQ(f);
+    assert.equal(task.operation,"hardware-quality");
+    const report={CPU:{benchmarks:{sysbench:{single:5890}}},Benchmark:{total:42,memory:40,disk:2}};
+    await f.invoke("POST",workerHQ+"/result",{id:task.id,data:{kind:"hardware-quality",state:"partial",report}},false,true);
+    const hq=(await f.invoke("GET",hp)).body.nodes[A].hq;
+    assert.equal(hq.sysbench,5890);
+    assert.equal(hq.partial,true);
+    assert.equal(hq.scores.cpu,undefined);
+  } finally {Date.now=original;f.close();}
+});
+
+test("HQ upgrades ignore an earlier capacity refusal, wake once and bound offline queues",async()=>{
+  const original=Date.now;
+  const start=original();
+  try {
+    for (const offline of [true,false]) {
+      const f=await fixture();
+      try {
+        Date.now=()=>start;
+        await signalHQ(f,["hardware-quality","hq-prepare"]);
+        await f.invoke("PUT",workerHQ+"/update-policy",{enabled:true});
+        const saved=await saveHQ(f,{plans:[{...hqPlan(),prepare:true}]});
+        const post=body=>f.invoke("POST",workerHQ+"/maintenance",body,false,true);
+        const info=async()=>(await f.invoke("GET",hp+"/settings")).body.nodes[0];
+        const policy=async()=>(await f.invoke("GET",workerHQ+"/update-policy",{},false,true)).body;
+        const {version}=require("../src/runner-release.json");
+        // Initialize the worker's task record before the previous hourly attempt.
+        await pollHQ(f);
+        const {lease}=(await post({action:"claim",version,automatic:true,prepareHQ:true})).body;
+        await post({action:"release",lease,state:"failed",message:"RAM",hqPreparation:"512 MiB"});
+        assert.equal((await info()).preparation.message,"512 MiB");
+        Date.now=()=>start+120000;
+        await signalHQ(f,["hardware-quality","hq-prepare","hq-wakeup"]);
+        await runHQ(f,saved.body.config.plans[0]);
+        assert.equal((await policy()).wakeHQ,true);
+        assert.equal(await pollHQ(f),null);
+        Date.now=()=>start+120000+301000;
+        assert.equal((await policy()).wakeHQ,false);
+        assert.equal((await info()).phase,"queued");
+        if (offline) {
+          Date.now=()=>start+120000+901000;
+          assert.equal((await info()).online,false);
+          assert.match((await info()).last.diagnostic,/队列已超时/);
+          assert.equal(await pollHQ(f),null);
+        } else assert.equal((await pollHQ(f)).operation,"hardware-quality");
+      } finally {f.close();}
+    }
+  } finally {Date.now=original;}
+});

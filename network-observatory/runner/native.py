@@ -1348,13 +1348,43 @@ HQ_TOOLS = ("bash", "curl", "jq", "bc", "sysbench", "fio", "geekbench5")
 
 def hq_capacity(directory):
     total, available, cores = performance_capacity()
-    if total < 768 or available < 512:
-        raise ValueError('已跳过 HQ，需要至少 768 MiB 总内存和 512 MiB 可用内存')
+    if total < 192 or available < 96:
+        raise ValueError(f'已跳过 HQ，内存总量 {total} MiB、可用 {available} MiB，最低需 192 / 96 MiB')
     if hasattr(os, 'getloadavg') and os.getloadavg()[0] > 1.5 * max(cores, os.cpu_count() or 1):
         raise ValueError('负载过高，已跳过 HQ')
-    if shutil.disk_usage(directory).free < 1536 * _MIB:
-        raise ValueError('HQ 工作目录至少需要 1.5 GiB 可用空间')
+    if shutil.disk_usage(directory).free < 128 * _MIB:
+        raise ValueError('HQ 工作目录至少需要 128 MiB 可用空间')
     return available
+
+
+def hq_swap_free():
+    """Usable existing swap only, bounded by parent v1/v2 cgroups."""
+    from tcpquality_full import controller_paths, finite_limit
+    free = _proc_fields('/proc/meminfo').get('SwapFree', 0) // 1024
+    for root in controller_paths('memory'):
+        for cap, used in (('memory.swap.max', 'memory.swap.current'),
+                          ('memory.memsw.limit_in_bytes', 'memory.memsw.usage_in_bytes')):
+            limit = finite_limit(root / cap)
+            if limit is not None:
+                usage = finite_limit(root / used)
+                if usage is None:
+                    return 0
+                # v1 memsw includes RAM. Deduct its remaining allowance first.
+                ram = 0
+                if cap.startswith('memory.memsw'):
+                    maximum = finite_limit(root / 'memory.limit_in_bytes')
+                    current = finite_limit(root / 'memory.usage_in_bytes')
+                    if maximum is None or current is None:
+                        return 0
+                    ram = max(0, maximum - current)
+                free = min(free, max(0, limit - usage - ram) // _MIB)
+    return free
+
+
+def hq_gb5_ready(available):
+    # Follow the pinned HQ script's own low-memory branch. Avoid relying
+    # on its privileged temporary swap setup in the service account.
+    return available >= 950 or (available >= 256 and available + hq_swap_free() >= 1200)
 
 
 def hq_tool_works(tool, executable):
@@ -1426,20 +1456,22 @@ def hardware_quality(options, directory):
     path = HQ_PATH
     tools = hq_available()
     missing = [t for t in HQ_TOOLS if t not in tools]
-    # Use HQ's module switches. Never ask the upstream script to install
-    # software, or start GB5 under its temporary-swap threshold.
-    skip = ''
-    reasons = []
-    if available < 950 or 'geekbench5' in missing or 'sysbench' in missing:
-        skip += '34'
-        reasons.append('CPU/GPU 可用内存不足 950 MiB' if available < 950 else 'Geekbench 5 或 sysbench 不可用')
+    # The upstream -p mode keeps sysbench CPU and memory plus fio, and
+    # bypasses both Geekbench and its temporary swap setup.
+    skip, reasons = '', []
+    gb5 = hq_gb5_ready(available) and 'geekbench5' not in missing
+    if not gb5:
+        why = (f'可用内存 {available} MiB、空闲 Swap {hq_swap_free()} MiB，余量不足'
+               if not hq_gb5_ready(available) else '工具不可用')
+        reasons.append('跳过 Geekbench 5：' + why)
     if 'sysbench' in missing:
-        skip += '5'
-    if 'fio' in missing:
+        skip += '5' if gb5 else '345'
+        reasons.append('sysbench 不可用')
+    if 'fio' in missing or available < 160 or shutil.disk_usage(directory).free < 512 * _MIB:
         skip += '6'
-        reasons.append('fio 不可用')
+        reasons.append('fio 不可用' if 'fio' in missing else '磁盘测试需 160 MiB 可用内存及 512 MiB 空间')
     if any(t in missing for t in ('bash', 'curl', 'jq', 'bc')) or skip == '3456':
-        raise ValueError('HQ 依赖缺失或无法执行：' + '、'.join(missing))
+        raise ValueError('HQ 依赖缺失或无法执行：' + '、'.join(missing) + '。' + '；'.join(reasons))
     with tempfile.TemporaryDirectory(prefix='hq-', dir=directory) as tmp:
         root = Path(tmp)
         env = {'HOME': tmp, 'TMPDIR': tmp, 'PATH': path, 'TERM': 'xterm', 'LANG': 'C.UTF-8'}
@@ -1449,6 +1481,8 @@ def hardware_quality(options, directory):
         # Run upstream unchanged. Its own JSON output is separate from the
         # console, which stays connected to the runner's service log.
         argv = ['bash', str(script), '-n', '-d', tmp, '-o', str(output)]
+        if not gb5:
+            argv.append('-p')
         if skip:
             argv.extend(['-S', skip])
         if mode == 'deep':
@@ -1485,6 +1519,9 @@ def hardware_quality(options, directory):
                 report['Benchmark'].pop(part + '_pct', None)
         missing = [k for k in ('cpu', 'memory', 'disk') if report['Benchmark'].get(k) is None]
         if missing:
-            reasons.append('缺少分项：' + ', '.join(missing))
+            labels = {'cpu': 'CPU', 'memory': '内存', 'disk': '磁盘'}
+            reasons.append('缺少 HQ 评分：' + '、'.join(labels[k] for k in missing))
+            if 'cpu' in missing and report['CPU']['benchmarks']['sysbench'].get('single'):
+                reasons.append('已保留 Sysbench 单核实测')
         return {'kind': 'hardware-quality', 'state': 'partial' if missing else 'ok', 'report': report,
                 'diagnostic': '；'.join(reasons)}

@@ -43,7 +43,10 @@ type Node = {
   preparation?: { at: number; message: string };
   online: boolean;
   publicVisible: boolean;
-  phase: "running" | "preparing" | "queued" | "idle";
+  waitUntil?: number;
+  fastPreparation?: boolean;
+  maintenance?: string;
+  phase: "installing" | "running" | "preparing" | "queued" | "idle";
   nextAt?: number;
   last?: { at: number; diagnostic: string; state: string };
 };
@@ -84,12 +87,25 @@ const contains = (p: Plan, n: Node) =>
 const toggle = (list: string[], k: string) =>
   list.includes(k) ? list.filter((v) => v !== k) : [...list, k];
 function status(n: Node) {
+  if (n.phase === "installing") return "正在检查并安装 HQ 依赖";
+  if (!n.online && n.ready)
+    return n.phase === "idle" ? "离线" : "离线 · 等待节点上线";
   if (n.phase === "running") return "检测中";
-  if (n.phase === "preparing") return "等待维护补齐依赖";
+  if (n.phase === "preparing") {
+    if (n.maintenance) return n.maintenance;
+    if (n.preparation && Date.now() - n.preparation.at < 45000)
+      return "等待探测器复核工具";
+    return n.fastPreparation
+      ? "等待节点启动依赖检查"
+      : "等待每小时维护 · 建议升级探测器";
+  }
   if (n.phase === "queued") return "排队中";
   if (!n.online) return "离线";
   if (!n.ready) return "请升级探测器";
-  if (n.missing?.length) return "不可用 " + n.missing.join("、");
+  if (n.missing?.length)
+    return n.missing.length === 1 && n.missing[0] === "geekbench5"
+      ? "可运行 Sysbench 和 fio"
+      : "不可用 " + n.missing.join("、");
   return "已就绪";
 }
 export default function PerformanceSettings({ visible }: { visible: boolean }) {
@@ -139,6 +155,9 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
   const selected = current
     ? data.nodes.filter((n) => contains(current, n))
     : [];
+  const active = selected.filter((n) => n.phase !== "idle");
+  const count = (phase: Node["phase"]) =>
+    active.filter((n) => n.phase === phase).length;
   async function submit(nodes?: string[]) {
     if (!data || busy) return;
     work(true);
@@ -154,7 +173,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
         say(
           "已排队 " +
             r.queued +
-            " 台，未升级、已有任务或冷却中的节点会跳过。缺少依赖时，自动准备最多额外等待 75 分钟。",
+            " 台，未升级、已有任务或冷却中的节点会跳过。缺少依赖的节点将按各自的维护策略准备工具。",
         );
         await settings.refetch();
       } else {
@@ -223,15 +242,16 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
           </p>
           <p>
             HQ 会占用 CPU、内存和磁盘，并向第三方上传硬件报告和 Geekbench
-            跑分。上游报告上传使用 HTTP。仅在允许上传的节点启用。总内存低于 768
-            MiB、可用内存不足 512 MiB、磁盘空间不足 1.5 GiB 或负载过高时跳过。
+            跑分。上游报告上传使用
+            HTTP。仅在允许上传的节点启用。资源紧张时保留能完成的分项。部分实测不参与综合排行。
           </p>
           <details>
             <summary>探测器与依赖</summary>
             <p>
               自动准备需要插件 1.35.0 和探测器 1.25.0 或以上版本。以普通账户运行
-              HQ。 可用内存低于 950 MiB 时跳过 CPU/GPU，部分实测不参与综合排行。
-              精简系统建议同时安装 GNU
+              HQ。探测器 1.25.1 起按内存和现有 Swap 余量决定是否运行 Geekbench
+              5，余量不足时改用 HQ 的 Sysbench 单核与内存测试。fio 需 160 MiB
+              可用内存和 512 MiB 磁盘空间。精简系统建议同时安装 GNU
               coreutils、util-linux、pciutils、dmidecode、smartmontools 和
               lm-sensors。
             </p>
@@ -344,11 +364,11 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
               ) : (
                 current.prepare && (
                   <p>
-                    保存后，已开启自动更新的参与节点在每小时空闲维护时，可由管理员权限从系统软件源安装
-                    bash、curl、jq、bc、sysbench、fio，并从官网下载校验后的
-                    Geekbench 5 到探测器目录。安装需预留 2
-                    GiB。下方勾选「仅手动」可对该节点的全部 HQ
-                    方案禁用自动安装。
+                    已开启自动更新的节点可由管理员权限从系统软件源安装缺失工具，并按需下载校验
+                    Geekbench 5。插件 1.35.1 和探测器 1.25.1
+                    起，运行时可提前启动维护，最多等 5
+                    分钟开始安装。旧版仍等待每小时维护。
+                    下方勾选「仅手动」可对该节点的全部 HQ 方案禁用自动安装。
                   </p>
                 )
               )}
@@ -397,6 +417,13 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   ))}
                 </div>
               )}
+              {!!active.length && (
+                <p role="status">
+                  准备中 {count("preparing")} 台 · 安装中 {count("installing")}{" "}
+                  台 · 排队中 {count("queued")} 台 · 检测中 {count("running")}{" "}
+                  台
+                </p>
+              )}
               <div className="pf-scroll">
                 <table>
                   <thead>
@@ -428,6 +455,21 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                         </td>
                         <td>
                           {status(n)}
+                          {n.phase === "preparing" && n.waitUntil && (
+                            <div>
+                              <small>
+                                最晚等到{" "}
+                                {new Date(n.waitUntil).toLocaleTimeString()}
+                                ，之后使用已有工具
+                              </small>
+                            </div>
+                          )}
+                          {["preparing", "installing"].includes(n.phase) &&
+                            !!n.missing?.length && (
+                              <div>
+                                <small>缺少 {n.missing.join("、")}</small>
+                              </div>
+                            )}
                           {!!n.missing?.length && n.preparation && (
                             <div>
                               <small>

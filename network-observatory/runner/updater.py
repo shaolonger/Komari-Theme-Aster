@@ -300,11 +300,13 @@ def prepare_hq(native):
     missing = set(native.HQ_TOOLS) - set(native.hq_available(verify=False))
     packages = missing - {"geekbench5"}
     architecture = platform.machine()
-    gb = "geekbench5" in missing and available >= 950
+    gb = "geekbench5" in missing and native.hq_gb5_ready(available)
     supported = architecture in GB5 and platform.libc_ver()[0] == "glibc"
     if packages or (gb and supported):
-        if min(shutil.disk_usage(p).free for p in (ROOT, STATE, "/")) < 2 * 1024**3:
-            raise ValueError("自动准备 HQ 需要至少 2 GiB 可用空间")
+        if available < 160:
+            raise ValueError(f"安装工具需 160 MiB 可用内存，当前 {available} MiB，将使用已有工具")
+        if min(shutil.disk_usage(p).free for p in (ROOT, STATE, "/")) < 512 * 1024**2:
+            raise ValueError("自动准备 HQ 需要至少 512 MiB 可用空间，将使用已有工具")
         # Limit retries on unavailable repositories / slow links across restarts.
         stamp = ROOT / ".hq-attempt"
         if stamp.exists() and 0 <= time.time() - stamp.stat().st_mtime < 6 * 3600:
@@ -312,13 +314,13 @@ def prepare_hq(native):
         atomic_write(stamp, b"")
         if packages:
             install_diagnostic_tools(packages)
-        if gb and supported and native.hq_capacity(STATE) >= 950:
+        if gb and supported and native.hq_gb5_ready(native.hq_capacity(STATE)):
             install_gb5(native.HQ_CACHE, architecture)
         if packages - set(native.hq_available(verify=False)):
             raise ValueError("软件源未能补齐 HQ 工具")
         stamp.unlink()
-    if available < 950:
-        return "可用内存不足 950 MiB，跳过 CPU/GPU"
+    if not native.hq_gb5_ready(available):
+        return "内存和 Swap 余量不足以运行 Geekbench 5，按可用工具运行 Sysbench 和 fio"
     if gb and not supported:
         return "该平台无适配的 Geekbench 5 包，仅检测可用分项"
     return "HQ 依赖检查完成，等待探测器验证"
@@ -372,7 +374,8 @@ def repair_diagnostics(agent, configs, policies, missing, hq=False):
 
 
 def perform(args):
-    repair_only = args.command == "repair-diagnostics"
+    urgent = args.command == "prepare-hq"
+    repair_only = urgent or args.command == "repair-diagnostics"
     if repair_only and (STATE / JOURNAL).exists():
         return  # Leave recovery to the normal updater service.
     if not repair_only:
@@ -391,7 +394,8 @@ def perform(args):
     missing = []
     can_repair = (repair_only or (auto and manager() == "openrc")) and any(c["role"] == "node" for c in configs)
     if can_repair:
-        missing = agent.native.missing_diagnostic_tools()
+        if not urgent:
+            missing = agent.native.missing_diagnostic_tools()
     elif repair_only:
         return
     if args.command == "manual":
@@ -414,12 +418,26 @@ def perform(args):
         raise
     def report(message, state="waiting"):
         for config, policy in zip(configs, policies):
-            if args.command != "auto" or policy.get("enabled"):
+            if args.command == "manual" or policy.get("enabled"):
                 agent.api_request(config, "maintenance", method="POST", body={"action": "report", "state": state, "message": message})
+    # A local wakeup is just a hint. Recheck the live request before acting.
+    if urgent and not any(c["role"] == "node" and p.get("wakeHQ") is True
+                          for c, p in zip(configs, policies)):
+        return
     if (auto or repair_only) and not all(p.get("enabled") is True for p in policies):
-        if auto and any(p.get("enabled") for p in policies):
+        if (auto or urgent) and any(p.get("enabled") for p in policies):
             report("本机另有接入身份尚未允许自动更新，等待管理员授权")
         return
+    if urgent:
+        if any(p.get("busy") for p in policies):
+            report("同机测量尚未结束，等待空闲后准备 HQ")
+            return
+        if any(service(service_name(c), "status", check=False).returncode != 0 for c in configs):
+            report("同机有探测器已停用，请检查服务状态")
+            return
+        if any(p["release"] != policies[0]["release"] for p in policies):
+            report("同机身份的建议版本不同，请先统一版本")
+            return
     # Use separate leases so failures in the optional DNS packages cannot
     # permanently suppress HQ maintenance (and vice versa).
     if missing:
@@ -534,7 +552,7 @@ def configs_without_tokens(configs):
 
 def main():
     parser = argparse.ArgumentParser(description="Aster 保留凭证升级器")
-    parser.add_argument("command", choices=["manual", "auto", "recover", "repair-diagnostics"])
+    parser.add_argument("command", choices=["manual", "auto", "recover", "repair-diagnostics", "prepare-hq"])
     parser.add_argument("--server-url", default="")
     parser.add_argument("--node-uuid", default="")
     parser.add_argument("--probe-id", default="")
@@ -548,7 +566,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             perform(args)
     except BlockingIOError:
-        if args.command in {"auto", "recover", "repair-diagnostics"}:
+        if args.command in {"auto", "recover", "repair-diagnostics", "prepare-hq"}:
             return 0
         print("另一个升级进程正在运行，请稍后重试", file=sys.stderr)
         return 1

@@ -6,9 +6,12 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 User=root
+# Local check only. Do not start Python or poll the panel every minute.
+WorkingDirectory=/var/lib/aster-network-observatory
+ExecCondition=/bin/sh -c 'if find .hourly -mmin -60 -type f 2>/dev/null | grep -q .; then find node-*/.hq-request -maxdepth 0 -type f -mmin -2 2>/dev/null | grep -q .; fi'
 # Only the local package-manager step needs writable system paths.
-ExecStartPre=-+/usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py repair-diagnostics
-ExecStart=/usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py auto
+ExecStartPre=-+/bin/sh -c 'if find .hourly -mmin -60 -type f 2>/dev/null | grep -q .; then exec /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py prepare-hq; else exec /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py repair-diagnostics; fi'
+ExecStart=/bin/sh -c 'if find .hourly -mmin -60 -type f 2>/dev/null | grep -q .; then exit 0; fi; touch .hourly && exec /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py auto'
 # IP and HQ repairs hold separate bounded leases before the upgrade step.
 TimeoutStartSec=12min
 NoNewPrivileges=true

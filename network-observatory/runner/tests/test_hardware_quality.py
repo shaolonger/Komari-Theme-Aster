@@ -41,7 +41,7 @@ class HardwareQualityTests(unittest.TestCase):
 
     def test_capacity_guards(self):
         with patch.object(native, 'download') as downloader, patch.object(native, 'performance_capacity') as capacity:
-            for limits in [(256, 100, 1), (1024, 250, 2)]:
+            for limits in [(128, 100, 1), (1024, 80, 2)]:
                 capacity.return_value = limits
                 with self.assertRaisesRegex(ValueError,'内存'):
                     native.hardware_quality(OPTIONS, '.')

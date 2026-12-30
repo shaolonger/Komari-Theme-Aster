@@ -28,8 +28,9 @@ function HardwareCard({
   uuid: string;
   model?: string;
 }) {
+  const useSysbench = h.scores.cpu == null && h.sysbench != null;
   const readings = {
-    cpu: "GB5 单核 " + fmt(h.single),
+    cpu: useSysbench ? "Sysbench 单核" : "GB5 单核 " + fmt(h.single),
     memory: "延迟 " + fmt(h.latency) + " ns",
     disk: "4K 读 " + fmt(h.iops) + " IOPS",
     gpu: "GB5 " + fmt(h.compute),
@@ -73,8 +74,12 @@ function HardwareCard({
                 <Icon aria-hidden />
                 {hqLabels[k]}
               </b>
-              <strong>{fmt(h.scores[k])}</strong>
-              <span>{fraction(h, k)}</span>
+              <strong>
+                {fmt(h.scores[k] ?? (k === "cpu" ? h.sysbench : undefined))}
+              </strong>
+              <span>
+                {k === "cpu" && useSysbench ? "事件/秒" : fraction(h, k)}
+              </span>
               <small>{readings[k]}</small>
             </Link>
           );

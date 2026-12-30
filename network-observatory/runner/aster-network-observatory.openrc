@@ -39,5 +39,12 @@ depend() {
 start_pre() {
   [ -f "$config" ] || { eerror "Missing worker credentials: $config; run agent.py configure first"; return 1; }
   checkpath --directory --mode 0750 --owner root:aster-netobs /var/lib/aster-network-observatory
+  # Older updaters replace the init script without restarting the cron daemon.
+  # Refresh its existing root-only spool when upgrading an active node.
+  spool=/etc/aster-network-observatory/cron/root
+  if [ "$RC_SVCNAME" = aster-network-observatory ] && [ -f "$spool" ] && ! grep -q 'updater.py prepare-hq' "$spool"; then
+    printf '%s\n' '* * * * * for flag in /var/lib/aster-network-observatory/node-*/.hq-request; do if [ -f "$flag" ] && find "$flag" -maxdepth 0 -type f -mmin -2 2>/dev/null | grep -q .; then /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py prepare-hq; break; fi; done' >> "$spool"
+    touch /etc/aster-network-observatory/cron
+  fi
   /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/agent.py prepare --config "$config"
 }

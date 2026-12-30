@@ -29,6 +29,7 @@ class PreparationTests(unittest.TestCase):
             self.addCleanup(p.stop)
         self.native = SimpleNamespace(HQ_TOOLS=native.HQ_TOOLS, HQ_CACHE=self.cache,
                                       hq_capacity=Mock(return_value=1500),
+                                      hq_gb5_ready=lambda available:available >= 950,
                                       hq_available=Mock(return_value=native.HQ_TOOLS[:4]),
                                       missing_diagnostic_tools=Mock(return_value=[]))
 
@@ -86,16 +87,16 @@ class PreparationTests(unittest.TestCase):
 
     def test_resource_limits_and_unsupported_platform(self):
         with patch.object(U, 'install_diagnostic_tools') as install, patch.object(U, 'install_gb5') as gb:
-            self.native.hq_capacity.side_effect=ValueError('768 MiB')
-            with self.assertRaisesRegex(ValueError,'768'):
+            self.native.hq_capacity.side_effect=ValueError('192 MiB')
+            with self.assertRaisesRegex(ValueError,'192'):
                 U.prepare_hq(self.native)
             self.native.hq_capacity.side_effect=None
-            with patch.object(shutil, 'disk_usage', return_value=Mock(free=1800*1024**2)), self.assertRaisesRegex(ValueError,'2 GiB'):
+            with patch.object(shutil, 'disk_usage', return_value=Mock(free=500*1024**2)), self.assertRaisesRegex(ValueError,'512 MiB'):
                 U.prepare_hq(self.native)
             install.assert_not_called()
             self.native.hq_available.return_value=native.HQ_TOOLS[:-1]
             self.native.hq_capacity.return_value=800
-            self.assertIn('950',U.prepare_hq(self.native))
+            self.assertIn('Sysbench',U.prepare_hq(self.native))
             self.native.hq_capacity.return_value=1600
             with patch.object(U.platform, 'libc_ver',return_value=('musl','1.2')):
                 self.assertIn('平台',U.prepare_hq(self.native))
@@ -132,12 +133,92 @@ class PreparationTests(unittest.TestCase):
             run.return_value.stdout=b'Geekbench 5.5.1 Preview'
             self.assertTrue(native.hq_tool_works('geekbench5','/test'))
         def run_hq(cmd,**kwargs):
-            self.assertEqual(cmd[cmd.index('-S')+1],'346')
+            self.assertIn('-p',cmd)
+            self.assertEqual(cmd[cmd.index('-S')+1],'6')
             Path(cmd[cmd.index('-o')+1]).write_text(json.dumps({'Benchmark':{'memory':100,'total':100}}))
             return Mock(poll=lambda:0,returncode=0)
         with patch.object(native,'hq_capacity',return_value=800), patch.object(native,'hq_available',return_value=native.HQ_TOOLS[:-2]), \
                 patch.object(native,'download',return_value=True),patch.object(native.subprocess,'Popen',side_effect=run_hq):
             result=native.hardware_quality(dict(mode='standard',timeoutMinutes=60),self.root)
             self.assertEqual(result['state'],'partial')
-            self.assertIn('950',result['diagnostic'])
+            self.assertIn('Geekbench',result['diagnostic'])
             self.assertEqual(result['report']['Benchmark']['memory'],100)
+
+    def test_measured_vps_prepares_without_gb5_and_uses_sysbench(self):
+        available = 346
+        self.native.hq_capacity.return_value = available
+        self.native.hq_available.side_effect = [native.HQ_TOOLS[:4], native.HQ_TOOLS[:-1]]
+        with patch.object(U, 'install_diagnostic_tools') as install, patch.object(U, 'install_gb5') as gb:
+            self.assertIn('Sysbench', U.prepare_hq(self.native))
+            install.assert_called_once_with({'sysbench', 'fio'})
+            gb.assert_not_called()
+
+        def run(cmd, **kwargs):
+            self.assertIn('-p', cmd)
+            self.assertNotIn('-S', cmd)
+            raw = {'Benchmark': {'memory': 100, 'disk': 20, 'total': 120},
+                   'CPU': {'benchmarks': {'sysbench': {'single': 5831.2}}}}
+            Path(cmd[cmd.index('-o') + 1]).write_text(json.dumps(raw))
+            return Mock(poll=lambda: 0, returncode=0)
+        with patch.object(native, 'performance_capacity', return_value=(929, available, 1)), \
+                patch.object(native.os, 'getloadavg', return_value=(0,0,0)), \
+                patch.object(native, 'hq_swap_free', return_value=185), \
+                patch.object(native, 'hq_available', return_value=native.HQ_TOOLS), \
+                patch.object(native, 'download', return_value=True), patch.object(native.subprocess, 'Popen', side_effect=run):
+            result = native.hardware_quality(dict(mode='standard',timeoutMinutes=60), self.root)
+            self.assertEqual(result['state'], 'partial')
+            self.assertIn('缺少 HQ 评分：CPU', result['diagnostic'])
+            self.assertIn('已保留 Sysbench 单核实测', result['diagnostic'])
+            self.assertEqual(result['report']['CPU']['benchmarks']['sysbench']['single'],5831.2)
+            self.assertNotIn('cpu',result['report']['Benchmark'])
+
+    def test_swap_cgroup_and_budget(self):
+        with patch.object(native,'_proc_fields', return_value={'SwapFree':1024*1024}), \
+                patch('tcpquality_full.controller_paths',return_value=[self.root]):
+            self.assertTrue(native.hq_gb5_ready(480))
+            (self.root/'memory.swap.max').write_text(str(1024*1024*1024))
+            (self.root/'memory.swap.current').write_text(str(768*1024*1024))
+            self.assertEqual(native.hq_swap_free(),256)
+            self.assertFalse(native.hq_gb5_ready(480))
+            self.assertTrue(native.hq_gb5_ready(950))
+
+    def test_systemd_wakeup_is_local_and_expires(self):
+        import shlex
+        import os
+        import agent
+        service = (Path(U.__file__).parent/'aster-network-observatory-update.service').read_text()
+        check = shlex.split(next(line.split('=',1)[1] for line in service.splitlines() if line.startswith('ExecCondition=')))
+        def due():
+            return not U.subprocess.run(check, cwd=self.root).returncode
+        self.assertTrue(due())
+        (self.root/'.hourly').touch()
+        self.assertFalse(due())
+        node='c388e74d-a922-4ae1-bd10-1fb30e2e53de'
+        folder=self.root/('node-'+node)
+        folder.mkdir()
+        with patch.object(agent,'STATE_DIR',self.root):
+            agent.hq_wakeup(dict(nodeUuid=node),True)
+            self.assertTrue(due())
+            os.utime(folder/'.hq-request',(1,1))
+            self.assertFalse(due())
+            agent.hq_wakeup(dict(nodeUuid=node),True)
+            agent.hq_wakeup(dict(nodeUuid=node),False)
+            self.assertFalse(due())
+
+    def test_urgent_rechecks_request_and_only_repairs_hq(self):
+        (self.root/'agent.json').touch()
+        release = json.loads((Path(U.__file__).resolve().parents[1]/'plugin/src/runner-release.json').read_text())
+        for wake, busy in [(False, False), (True, True), (True, False)]:
+            def api(c, suffix, **opts):
+                if suffix == 'update-policy':
+                    return dict(prepareHQ=True, wakeHQ=wake, enabled=True, release=release, busy=busy)
+                return dict(lease='test')
+            agent = SimpleNamespace(native=self.native, api_request=Mock(side_effect=api),
+                                    load_config=lambda p:dict(role='node',nodeUuid='test'))
+            with patch.dict(sys.modules, {'agent':agent}), patch.object(U, 'service', return_value=Mock(returncode=0)), \
+                    patch.object(U, 'prepare_hq', return_value='prepared') as prep:
+                U.perform(SimpleNamespace(command='prepare-hq'))
+                self.assertEqual(prep.called, wake and not busy)
+                self.native.missing_diagnostic_tools.assert_not_called()
+                if busy:
+                    self.assertIn('等待空闲',agent.api_request.call_args.kwargs['body']['message'])

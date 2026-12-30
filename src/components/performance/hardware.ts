@@ -16,6 +16,7 @@ export type Hardware = {
   mode: "standard" | "deep";
   scores: Partial<Record<ScoreKey, number>>;
   pct: Partial<Record<ScoreKey, number>>;
+  sysbench?: number;
   single?: number;
   multi?: number;
   cores?: number;
@@ -27,7 +28,6 @@ export type HardwareDetails = Hardware & {
   io?: (number | null)[][];
   threads?: number;
   mhz?: number;
-  sysbench?: number;
   read?: number;
   write?: number;
   balloon?: boolean;

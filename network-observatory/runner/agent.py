@@ -34,7 +34,7 @@ CONFIG_PATH = Path("/etc/aster-network-observatory/agent.json")
 SERVICE_NAME = "aster-network-observatory-agent.service"
 SERVICE_DIR = Path("/usr/local/libexec/aster-network-observatory")
 INIT_DIR = Path("/etc/init.d")
-RUNNER_VERSION = "1.25.0"
+RUNNER_VERSION = "1.25.1"
 RUN_INSTANCE = uuid.uuid4().hex
 POLL_SECONDS = 15
 REQUEST_TIMEOUT = 25
@@ -243,6 +243,20 @@ def traffic_cycle():
     return cycle(day, date.today()) if day else None
 
 
+def hq_wakeup(config, requested):
+    # A content-free hint only. The privileged updater authenticates separately
+    # and rechecks the plan and every local identity before taking a lease.
+    marker = STATE_DIR / ("node-" + config["nodeUuid"]) / ".hq-request"
+    if requested:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            os.utime(fd)
+        finally:
+            os.close(fd)
+    else:
+        marker.unlink(missing_ok=True)
+
+
 def heartbeat(config, stop):
     verify_hq, verified_at, previous, usable = False, None, [], []
     # A long route/throughput test must not make a healthy worker appear offline.
@@ -261,7 +275,7 @@ def heartbeat(config, stop):
             observations = {}
             tools = [x for x in ("curl", "nexttrace", "traceroute", "mtr", "iperf3", "openssl", "nping") if shutil.which(x)]
             if config.get("role", "node") == "node":
-                features.extend(("hardware-quality", "hq-prepare"))
+                features.extend(("hardware-quality", "hq-prepare", "hq-wakeup"))
                 found = native.hq_available(verify=False)
                 if verify_hq and not active:
                     if previous != found or verified_at is None or time.monotonic() - verified_at > 600:
@@ -285,6 +299,11 @@ def heartbeat(config, stop):
                 observations["trafficReset"] = traffic_cycle()
             response = api_request(config, "heartbeat", method="POST", body={"version": RUNNER_VERSION, "instanceId": RUN_INSTANCE, "tools": tools, "authScheme": native.auth_scheme(), "features": features, "activeJobIds": list(dict.fromkeys(active)), **observations})
             verify_hq = response.get("checkHQ") is True
+            if config.get("role", "node") == "node" and "wakeHQ" in response:
+                try:
+                    hq_wakeup(config, response["wakeHQ"] is True)
+                except OSError:
+                    pass  # Hourly maintenance remains the fallback.
             if "activeJobIds" in response:
                 allowed = set(response["activeJobIds"])
                 global _helper_allowed

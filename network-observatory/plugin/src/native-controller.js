@@ -437,7 +437,7 @@ function registerNativeController(ctx) {
     });
     route("GET", `/workers/${role}/:id/update-policy`, false, (req, res, s) => {
       const w = auth(req, res, s);
-      if (w) respond(res, 200, { prepareHQ: measurements.prepareHQ(s,w), enabled: s.updatePolicies?.[w.key]?.enabled === true, release: RUNNER_RELEASE, version: s.workers[w.key]?.version || "", instanceId: s.workers[w.key]?.instanceId || "", busy: workerBusy(s, w) });
+      if (w) respond(res, 200, { wakeHQ: measurements.wakeHQ(s,w), prepareHQ: measurements.prepareHQ(s,w), enabled: s.updatePolicies?.[w.key]?.enabled === true, release: RUNNER_RELEASE, version: s.workers[w.key]?.version || "", instanceId: s.workers[w.key]?.instanceId || "", busy: workerBusy(s, w) });
     });
     route("POST", `/workers/${role}/:id/maintenance`, false, (req, res, s) => {
       const w = auth(req, res, s);
@@ -448,7 +448,10 @@ function registerNativeController(ctx) {
         const updates = (s.updates ||= {}), message = M.text(b.message, 300), previous = updates[w.key];
         // Hourly checks normally report the same "waiting / already current"
         // status. Preserve its change timestamp rather than rewriting every job.
-        if (!previous || previous.state !== b.state || previous.message !== message) {
+        const pending = w.role === "node" && s.perf?.tasks?.[w.id]?.manual;
+        const freshReason = b.state === "waiting" && pending?.waitUntil > Date.now() &&
+          Date.parse(previous?.at) < pending.requestedAt;
+        if (!previous || previous.state !== b.state || previous.message !== message || freshReason) {
           updates[w.key] = { state: b.state, message, at: new Date().toISOString() };
           save(s);
         }
@@ -465,7 +468,7 @@ function registerNativeController(ctx) {
         }
         const id = crypto.randomBytes(16).toString("hex");
         leases[w.key] = { id, prepareHQ:b.prepareHQ === true, until: Date.now() + 600000 };
-        (s.updates ||= {})[w.key] = { state: "updating", message: "已进入维护，正在验证并更新探测器", at: new Date().toISOString() };
+        (s.updates ||= {})[w.key] = { state: "updating", message: b.prepareHQ ? "正在检查和补齐 HQ 依赖" : "已进入维护，正在验证并更新探测器", at: new Date().toISOString() };
         save(s); respond(res, 200, { lease: id }); return;
       }
       if (b.action !== "release" || !lease || b.lease !== lease.id) throw new Error("维护租约无效");
@@ -513,7 +516,7 @@ function registerNativeController(ctx) {
                   "full-mtr",
                   "speed-intervals",
                   "http-speed", "public-speed", "tcp-quality", "tcpquality-full", "nodequality-full",
-                  ...(role === "node" ? [...DIAGNOSTICS, "hardware-quality", "hq-prepare", "browser-check", "browser-ready", "stance-ip"] : []),
+                  ...(role === "node" ? [...DIAGNOSTICS, "hardware-quality", "hq-prepare", "hq-wakeup", "browser-check", "browser-ready", "stance-ip"] : []),
                 ].includes(f),
               )
             : [],
@@ -538,6 +541,7 @@ function registerNativeController(ctx) {
         respond(res, 200, {
           ok: true,
           checkHQ: measurements.checkHQ(s,w),
+          wakeHQ: measurements.wakeHQ(s,w),
           activeJobIds: [measurements.active(s,w)?.id, ...workerJobs(s, w)
             .filter(
               (j) =>
