@@ -1610,3 +1610,55 @@ test("HQ preserves queued work on display edits and cancels on disable even afte
     assert.equal(await pollHQ(reopened),null);
   } finally { f.close(); }
 });
+
+test("HQ preparation requires explicit plan, host opt-in and fresh lease, holds the first run until tools arrive",async()=>{
+  const f=await fixture();
+  const policy=async()=>(await f.invoke("GET",workerHQ+"/update-policy",{},false,true)).body;
+  const maintenance=body=>f.invoke("POST",workerHQ+"/maintenance",body,false,true);
+  const signal=tools=>f.invoke("POST",workerHQ+"/heartbeat",{version:"1.25.0",features:["hardware-quality","hq-prepare"],tools},false,true);
+  try {
+    assert.equal((await signal([])).body.checkHQ,false);
+    const saved=await saveHQ(f,{plans:[{...hqPlan(),prepare:true}]});
+    const plan=saved.body.config.plans[0];
+    assert.equal((await policy()).prepareHQ,false);
+    assert.equal((await f.invoke("PUT",workerHQ+"/update-policy",{enabled:true})).status,200);
+    const {prepareHQ,release}=await policy();
+    assert.equal(prepareHQ,true);
+    assert.equal((await signal([])).body.checkHQ,true);
+    assert.equal((await runHQ(f,plan)).body.queued,1);
+    assert.equal(await pollHQ(f),null);
+    assert.equal((await f.invoke("GET",hp+"/settings")).body.nodes[0].phase,"preparing");
+    const claim={action:"claim",version:release.version,automatic:true,prepareHQ:true};
+    const {lease}=(await maintenance(claim)).body;
+    assert.ok(lease);
+    assert.equal((await maintenance({action:"release",lease,state:"ok",message:"ok",hqPreparation:"ready"})).status,200);
+    assert.equal(await pollHQ(f),null);
+    await signal(["bash","bc","curl","jq","sysbench","fio","geekbench5"]);
+    assert.equal((await policy()).prepareHQ,false);
+    assert.equal((await pollHQ(f)).operation,"hardware-quality");
+  } finally {f.close();}
+});
+
+test("HQ preparation honors old plans, per-node exclusion, disable and the bounded fallback",async()=>{
+  const f=await fixture();
+  const original=Date.now;
+  const policy=async()=>(await f.invoke("GET",workerHQ+"/update-policy",{},false,true)).body;
+  try {
+    await signalHQ(f,["hardware-quality","hq-prepare"]);
+    await f.invoke("PUT",workerHQ+"/update-policy",{enabled:true});
+    const saved=await saveHQ(f,{});
+    assert.equal((await policy()).prepareHQ,false);
+    const plan={...saved.body.config.plans[0],prepare:true};
+    await saveHQ(f,{plans:[plan],manualTools:[A]},1);
+    assert.equal((await policy()).prepareHQ,false);
+    const {release}=await policy();
+    assert.equal((await f.invoke("POST",workerHQ+"/maintenance",{action:"claim",version:release.version,prepareHQ:true,automatic:true},false,true)).status,409);
+    await saveHQ(f,{plans:[plan],enabled:false},2);
+    assert.equal((await policy()).prepareHQ,false);
+    await saveHQ(f,{plans:[plan]},3);
+    assert.equal((await f.invoke("POST",hp+"/run",{planId:plan.id,nodes:[A],revision:4})).body.queued,1);
+    assert.equal(await pollHQ(f),null);
+    Date.now=()=>original()+76*60000;
+    assert.equal((await pollHQ(f)).operation,"hardware-quality");
+  } finally {Date.now=original;f.close();}
+});

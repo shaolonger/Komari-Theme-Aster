@@ -16,6 +16,7 @@ type Plan = {
   name: string;
   enabled: boolean;
   scheduled: boolean;
+  prepare?: boolean;
   mode: "standard" | "deep";
   timeoutMinutes: number;
   timing: ReportTiming;
@@ -28,6 +29,7 @@ type Config = {
   expanded: boolean;
   publish: boolean;
   autoUpdate: boolean;
+  manualTools?: string[];
   plans: Plan[];
 };
 type Node = {
@@ -36,14 +38,18 @@ type Node = {
   group: string;
   ready: boolean;
   missing?: string[];
+  autoUpdate?: boolean;
+  canPrepare?: boolean;
+  preparation?: { at: number; message: string };
   online: boolean;
   publicVisible: boolean;
-  phase: "running" | "queued" | "idle";
+  phase: "running" | "preparing" | "queued" | "idle";
   nextAt?: number;
   last?: { at: number; diagnostic: string; state: string };
 };
 type Settings = {
   source: string;
+  supportsPreparation?: boolean;
   config: Config;
   revision: number;
   zones: string[];
@@ -55,6 +61,7 @@ const fresh = (): Plan => ({
   name: "HQ 硬件质量检测",
   enabled: true,
   scheduled: true,
+  prepare: true,
   mode: "standard",
   timeoutMinutes: 120,
   clients: [],
@@ -78,10 +85,11 @@ const toggle = (list: string[], k: string) =>
   list.includes(k) ? list.filter((v) => v !== k) : [...list, k];
 function status(n: Node) {
   if (n.phase === "running") return "检测中";
+  if (n.phase === "preparing") return "等待维护补齐依赖";
   if (n.phase === "queued") return "排队中";
   if (!n.online) return "离线";
   if (!n.ready) return "请升级探测器";
-  if (n.missing?.length) return "缺少 " + n.missing.join("、");
+  if (n.missing?.length) return "不可用 " + n.missing.join("、");
   return "已就绪";
 }
 export default function PerformanceSettings({ visible }: { visible: boolean }) {
@@ -146,7 +154,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
         say(
           "已排队 " +
             r.queued +
-            " 台，未升级、已有任务或冷却中的节点会跳过。队列有效期 10 分钟。",
+            " 台，未升级、已有任务或冷却中的节点会跳过。缺少依赖时，自动准备最多额外等待 75 分钟。",
         );
         await settings.refetch();
       } else {
@@ -221,9 +229,9 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
           <details>
             <summary>探测器与依赖</summary>
             <p>
-              需要探测器 1.24.0 或以上版本。使用探测器账户运行，预先安装
-              bash、curl、jq、bc、sysbench、fio 和 Geekbench
-              5。不会自动安装系统软件。精简系统建议同时安装 GNU
+              自动准备需要插件 1.35.0 和探测器 1.25.0 或以上版本。以普通账户运行
+              HQ。 可用内存低于 950 MiB 时跳过 CPU/GPU，部分实测不参与综合排行。
+              精简系统建议同时安装 GNU
               coreutils、util-linux、pciutils、dmidecode、smartmontools 和
               lm-sensors。
             </p>
@@ -304,6 +312,16 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   />
                   定时检测
                 </label>
+                {data.supportsPreparation && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!current.prepare}
+                      onChange={() => change({ prepare: !current.prepare })}
+                    />
+                    自动补齐 HQ 依赖
+                  </label>
+                )}
                 <button
                   onClick={() => {
                     update({ plans: c.plans.filter((p) => p !== current) });
@@ -320,6 +338,19 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   timezones={data.zones}
                   onChange={(timing) => change({ timing })}
                 />
+              )}
+              {!data.supportsPreparation ? (
+                <p>自动准备依赖需要插件 1.35.0 或以上版本。</p>
+              ) : (
+                current.prepare && (
+                  <p>
+                    保存后，已开启自动更新的参与节点在每小时空闲维护时，可由管理员权限从系统软件源安装
+                    bash、curl、jq、bc、sysbench、fio，并从官网下载校验后的
+                    Geekbench 5 到探测器目录。安装需预留 2
+                    GiB。下方勾选「仅手动」可对该节点的全部 HQ
+                    方案禁用自动安装。
+                  </p>
+                )
               )}
               <div className="pf-row">
                 <h3>参与节点 · 已选 {selected.length} 台</h3>
@@ -372,6 +403,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                     <tr>
                       <th>节点</th>
                       <th>状态</th>
+                      {data.supportsPreparation && <th>依赖维护</th>}
                       <th>最近一次 HQ 检测</th>
                       <th>操作</th>
                     </tr>
@@ -394,7 +426,51 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                             {n.name} {n.publicVisible ? "" : " · 私有"}
                           </label>
                         </td>
-                        <td>{status(n)}</td>
+                        <td>
+                          {status(n)}
+                          {!!n.missing?.length && n.preparation && (
+                            <div>
+                              <small>
+                                {new Date(n.preparation.at).toLocaleString()} ·{" "}
+                                {n.preparation.message}
+                              </small>
+                            </div>
+                          )}
+                        </td>
+                        {data.supportsPreparation && (
+                          <td>
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={
+                                  c.manualTools?.includes(n.uuid) ?? false
+                                }
+                                onChange={() =>
+                                  update({
+                                    manualTools: toggle(
+                                      c.manualTools ?? [],
+                                      n.uuid,
+                                    ),
+                                  })
+                                }
+                              />
+                              仅手动
+                            </label>
+                            {!c.manualTools?.includes(n.uuid) &&
+                              c.enabled &&
+                              c.plans.some(
+                                (p) => p.enabled && p.prepare && contains(p, n),
+                              ) && (
+                                <small>
+                                  {!n.autoUpdate
+                                    ? "请开启自动更新"
+                                    : !n.canPrepare
+                                      ? "需探测器 1.25.0+"
+                                      : "自动准备"}
+                                </small>
+                              )}
+                          </td>
+                        )}
                         <td>
                           {n.last
                             ? new Date(n.last.at).toLocaleString() +

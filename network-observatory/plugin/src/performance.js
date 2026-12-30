@@ -15,6 +15,7 @@ const defaults = {
   expanded: false,
   publish: false,
   autoUpdate: true,
+  manualTools: [],
   plans: [],
 };
 function state(s) {
@@ -28,6 +29,14 @@ function config(input, inventory, previous = []) {
     c[k] = input[k] === true;
   if (!Array.isArray(input.plans) || input.plans.length > 64)
     throw new Error("请在新版性能观测中配置 HQ 方案，最多 64 个");
+  if (input.manualTools !== undefined) {
+    if (
+      !Array.isArray(input.manualTools) ||
+      input.manualTools.some((id) => typeof id !== "string" || !UUID.test(id))
+    )
+      throw new Error("无效的手动维护节点");
+    c.manualTools = [...new Set(input.manualTools)];
+  }
   const ids = new Set();
   for (const plan of input.plans) {
     const { name, mode, timing, clients, groups, timeoutMinutes } = plan;
@@ -68,6 +77,7 @@ function config(input, inventory, previous = []) {
       mode,
       timeoutMinutes,
       enabled: plan.enabled === true,
+      prepare: plan.prepare === true,
       scheduled: plan.scheduled === true,
       clients: [...new Set(clients)],
       groups: [...new Set(groups)],
@@ -112,12 +122,45 @@ function createPerformance(ctx, { route, save }) {
     const lease = w.role === "node" && state(s).tasks[w.id]?.lease;
     return lease?.until > Date.now() ? lease : null;
   }
+  function checkHQ(s, w) {
+    const c = state(s).config;
+    if (w.role !== "node" || !c.enabled) return false;
+    const n = s.inventory.find((v) => v.uuid === w.id);
+    return !!n && c.plans.some((plan) => plan.enabled && applies(plan, n));
+  }
+  function prepareHQ(s, w) {
+    if (w.role !== "node" || !s.updatePolicies?.[w.key]?.enabled) return false;
+    const { config: c } = state(s),
+      worker = s.workers[w.key];
+    if (
+      !c.enabled ||
+      c.manualTools?.includes(w.id) ||
+      !worker?.features?.includes("hq-prepare") ||
+      !HQ_TOOLS.some((t) => !worker.tools?.includes(t))
+    )
+      return false;
+    const n = s.inventory.find((v) => v.uuid === w.id);
+    return !!n && c.plans.some((p) => p.enabled && p.prepare && applies(p, n));
+  }
+  function prepared(s, w, message) {
+    const t = state(s).tasks[w.id];
+    if (t && w.role === "node")
+      t.preparation = { at: Date.now(), message: M.text(message, 200) };
+  }
+  function waiting(s, id, now) {
+    const at = state(s).tasks[id]?.preparation?.at;
+    return (
+      prepareHQ(s, { key: "node:" + id, id, role: "node" }) &&
+      (!at || now - at > 3600000 || now - at < 45000)
+    );
+  }
   function settings(s) {
     const { config, tasks, revision } = state(s),
       now = Date.now();
     return {
       source: OP,
       revision,
+      supportsPreparation: true,
       config,
       zones: M.TIMEZONES,
       reference: reference.info(),
@@ -130,13 +173,18 @@ function createPerformance(ctx, { route, save }) {
           group: n.group,
           publicVisible: n.publicVisible,
           ready: w?.features?.includes(OP) === true,
+          autoUpdate: s.updatePolicies?.["node:" + n.uuid]?.enabled === true,
+          canPrepare: w?.features?.includes("hq-prepare") === true,
+          preparation: t?.preparation,
           missing: HQ_TOOLS.filter((tool) => !w?.tools?.includes(tool)),
           online: !!w && now - w.seenAt < 90000,
           phase:
             t?.lease?.until > now
               ? "running"
               : t?.manual?.until > now
-                ? "queued"
+                ? waiting(s, n.uuid, now) && now < t.manual.waitUntil
+                  ? "preparing"
+                  : "queued"
                 : "idle",
           last: t?.last,
           nextAt:
@@ -183,6 +231,7 @@ function createPerformance(ctx, { route, save }) {
         due,
         last: t?.last,
         cooldown: t?.cooldown,
+        preparation: t?.preparation,
         manual: plans.some((p) => enabled(p) && p.id === t?.manual?.planId)
           ? t.manual
           : undefined,
@@ -215,7 +264,8 @@ function createPerformance(ctx, { route, save }) {
       const t = (p.tasks[id] ||= { due: {} });
       if (t.lease?.until > now || t.manual?.until > now || t.cooldown > now)
         continue;
-      t.manual = { planId, until: now + 600000 };
+      const waitUntil = waiting(s, id, now) ? now + 75 * 60000 : now;
+      t.manual = { planId, waitUntil, until: waitUntil + 600000 };
       queued++;
     }
     if (queued) save(s);
@@ -252,6 +302,23 @@ function createPerformance(ctx, { route, save }) {
       }
     }
     if (!chosen) {
+      if (changed) save(s);
+      return null;
+    }
+    // Keep the due run while the hourly updater is preparing this node.
+    // Bound the wait even if another identity blocks host maintenance.
+    if (
+      waiting(s, w.id, now) &&
+      (!t.manual || t.manual.until <= now || now < t.manual.waitUntil)
+    ) {
+      if (!t.manual || t.manual.until <= now) {
+        t.manual = {
+          planId: chosen.id,
+          waitUntil: now + 75 * 60000,
+          until: now + 85 * 60000,
+        };
+        changed = true;
+      }
       if (changed) save(s);
       return null;
     }
@@ -325,6 +392,15 @@ function createPerformance(ctx, { route, save }) {
       ctx.respond(res, 200, { ...ref.stats(), items: ref.models });
     });
   }
-  return { claim, active, complete, home, refresh };
+  return {
+    claim,
+    active,
+    complete,
+    home,
+    refresh,
+    checkHQ,
+    prepareHQ,
+    prepared,
+  };
 }
 module.exports = { createPerformance, config, defaults };

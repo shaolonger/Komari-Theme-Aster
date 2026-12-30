@@ -58,6 +58,7 @@ class HardwareQualityTests(unittest.TestCase):
     @patch.object(native.os, 'getloadavg', return_value=(0, 0, 0))
     @patch.object(native.shutil, 'disk_usage', return_value=Mock(free=2**32))
     @patch.object(native.shutil, 'which', return_value='available')
+    @patch.object(native, 'hq_tool_works', lambda *_:True)
     def test_invocation_and_integrity(self, which, disk, load, capacity):
         with tempfile.TemporaryDirectory() as tmp, patch.object(native, 'download', return_value=False) as download, patch.object(native.subprocess, 'Popen') as launch:
             with self.assertRaisesRegex(ValueError, 'SHA-256'):

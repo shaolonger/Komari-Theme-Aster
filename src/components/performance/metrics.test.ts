@@ -18,5 +18,12 @@ describe("HQ reports", () => {
     expect(comparable(h, { ...h, mode: "deep" }, "disk")).toBe(false);
     expect(fraction(h, "cpu")).toBe("分位 0%");
     expect(fraction(h, "disk")).toBe("暂无分位");
+    const partial = { ...h, partial: true };
+    expect(fraction(partial, "total")).toBe("部分实测");
+    expect(comparable(h, partial, "total")).toBe(false);
+    expect(comparable(h, partial, "memory")).toBe(true);
+    expect(fraction({ ...h, scores: { memory: 15, total: 15 } }, "total")).toBe(
+      "部分实测",
+    );
   });
 });

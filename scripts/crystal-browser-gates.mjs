@@ -675,5 +675,6 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   await click(".pf-settings .hq-plans button");
   await waitFor(".pf-settings input[type=time]");
   failGate(await cdp.value(`[...document.querySelectorAll(".hq-plans input")].some(i=>i.value==="30") && document.querySelector('.hq-plans').textContent.includes("运行 HQ") && !performance.getEntriesByType('resource').some(x=>x.name.includes('/v3/catalog'))`),"HQ scheduler is not standalone");
+  failGate(await cdp.value(`[...document.querySelectorAll('.hq-plans label')].some(l=>l.textContent.includes('自动补齐 HQ 依赖') && l.querySelector('input')?.checked) && document.querySelector('.hq-plans tbody').textContent.includes('仅手动')`),"HQ preparation controls missing");
   return { crystal: "light and dark palettes, fixed card width, per-node Ping bindings, city-independent routes, round meters and unified IP capability", layouts };
 }

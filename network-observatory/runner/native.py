@@ -1341,8 +1341,40 @@ def performance_capacity():
 # with an explicit file allowlist also install it. No commands from the panel.
 HQ_SCRIPT = ("https://raw.githubusercontent.com/xykt/HardwareQuality/55af322f1f2c0b4f2aac15b7c473748f4a036d80/hardware.sh",
              "97ce4b010c2e9789d1b42734aaf46907678d2d703f0e1d1a61afbb3c931ec132")
-HQ_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
+HQ_CACHE = Path("/usr/local/libexec/aster-network-observatory/geekbench-5.5.1")
+HQ_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:" + str(HQ_CACHE)
 HQ_TOOLS = ("bash", "curl", "jq", "bc", "sysbench", "fio", "geekbench5")
+
+
+def hq_capacity(directory):
+    total, available, cores = performance_capacity()
+    if total < 768 or available < 512:
+        raise ValueError('已跳过 HQ，需要至少 768 MiB 总内存和 512 MiB 可用内存')
+    if hasattr(os, 'getloadavg') and os.getloadavg()[0] > 1.5 * max(cores, os.cpu_count() or 1):
+        raise ValueError('负载过高，已跳过 HQ')
+    if shutil.disk_usage(directory).free < 1536 * _MIB:
+        raise ValueError('HQ 工作目录至少需要 1.5 GiB 可用空间')
+    return available
+
+
+def hq_tool_works(tool, executable):
+    # Only run version probes as the measurement account. In particular, the
+    # Python Fiona CLI is also named fio and must not be used for disk tests.
+    prefix = {'fio': 'fio-', 'sysbench': 'sysbench ', 'geekbench5': 'geekbench 5.'}.get(tool)
+    if not prefix:
+        return True
+    try:
+        result = subprocess.run([executable, '--version'], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=4, env={'PATH': HQ_PATH, 'LANG': 'C'})
+        return result.returncode == 0 and result.stdout.lower().startswith(prefix.encode())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def hq_available(verify=True):
+    return [tool for tool in HQ_TOOLS if (path := shutil.which(tool, path=HQ_PATH))
+            and (not verify or hq_tool_works(tool, path))]
 
 
 def hq_report(raw):
@@ -1390,17 +1422,24 @@ def hardware_quality(options, directory):
     mode, minutes = options['mode'], options['timeoutMinutes']
     if mode not in ('standard', 'deep') or type(minutes) is not int or minutes not in (30, 60, 90, 120, 150, 180):
         raise ValueError('无效的 HQ 模式或超时')
-    total, available, cores = performance_capacity()
-    if total < 768 or available < 512:
-        raise ValueError('已跳过 HQ，需要至少 768 MiB 总内存和 512 MiB 可用内存')
-    if hasattr(os, 'getloadavg') and os.getloadavg()[0] > 1.5 * max(cores, os.cpu_count() or 1):
-        raise ValueError('负载过高，已跳过 HQ')
-    if shutil.disk_usage(directory).free < 1536 * _MIB:
-        raise ValueError('HQ 工作目录至少需要 1.5 GiB 可用空间')
+    available = hq_capacity(directory)
     path = HQ_PATH
-    missing = [t for t in HQ_TOOLS if not shutil.which(t, path=path)]
-    if missing:
-        raise ValueError('请先安装 HQ 依赖：' + '、'.join(missing))
+    tools = hq_available()
+    missing = [t for t in HQ_TOOLS if t not in tools]
+    # Use HQ's module switches. Never ask the upstream script to install
+    # software, or start GB5 under its temporary-swap threshold.
+    skip = ''
+    reasons = []
+    if available < 950 or 'geekbench5' in missing or 'sysbench' in missing:
+        skip += '34'
+        reasons.append('CPU/GPU 可用内存不足 950 MiB' if available < 950 else 'Geekbench 5 或 sysbench 不可用')
+    if 'sysbench' in missing:
+        skip += '5'
+    if 'fio' in missing:
+        skip += '6'
+        reasons.append('fio 不可用')
+    if any(t in missing for t in ('bash', 'curl', 'jq', 'bc')) or skip == '3456':
+        raise ValueError('HQ 依赖缺失或无法执行：' + '、'.join(missing))
     with tempfile.TemporaryDirectory(prefix='hq-', dir=directory) as tmp:
         root = Path(tmp)
         env = {'HOME': tmp, 'TMPDIR': tmp, 'PATH': path, 'TERM': 'xterm', 'LANG': 'C.UTF-8'}
@@ -1410,6 +1449,8 @@ def hardware_quality(options, directory):
         # Run upstream unchanged. Its own JSON output is separate from the
         # console, which stays connected to the runner's service log.
         argv = ['bash', str(script), '-n', '-d', tmp, '-o', str(output)]
+        if skip:
+            argv.extend(['-S', skip])
         if mode == 'deep':
             argv.append('-V')
         if shutil.which('nice', path=path):
@@ -1438,6 +1479,12 @@ def hardware_quality(options, directory):
         except (ValueError, RecursionError) as exc:
             raise ValueError('HQ 报告不是有效 JSON') from exc
         report = hq_report(raw)
+        for number, part in zip('3456', ('cpu', 'gpu', 'memory', 'disk')):
+            if number in skip:
+                report['Benchmark'].pop(part, None)
+                report['Benchmark'].pop(part + '_pct', None)
         missing = [k for k in ('cpu', 'memory', 'disk') if report['Benchmark'].get(k) is None]
+        if missing:
+            reasons.append('缺少分项：' + ', '.join(missing))
         return {'kind': 'hardware-quality', 'state': 'partial' if missing else 'ok', 'report': report,
-                'diagnostic': '缺少分项：' + ', '.join(missing) if missing else ''}
+                'diagnostic': '；'.join(reasons)}

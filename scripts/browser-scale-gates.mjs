@@ -533,7 +533,7 @@ const server = createServer(async (request, response) => {
     if(url.pathname.endsWith("/ladder"))return sendJson(response,{date:"2026-12-17",items:[{name:"AMD EPYC 9R14",rank:1,score:152}]});
     const hq={scores:{total:16557,cpu:7416,memory:7904,disk:1237},pct:{total:1.1,cpu:1.7,memory:2.7,disk:2},at:now,single:531,multi:516,cores:1,latency:228,iops:168,mode:"standard"};
     if(url.pathname.endsWith("/history"))return sendJson(response,{source:"hardware-quality",hq:[{...hq,io:[[673,6380,168,1600]]},{...hq,at:now-86400000}]});
-    if(url.pathname.endsWith("/settings"))return sendJson(response,{source:"hardware-quality",revision:1,config:{enabled:true,plans:[],autoUpdate:true,display:true},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"test-0",ready:true,online:true,phase:"idle",group:"US"}]});
+    if(url.pathname.endsWith("/settings"))return sendJson(response,{source:"hardware-quality",supportsPreparation:true,revision:1,config:{enabled:true,plans:[],autoUpdate:true,display:true},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"test-0",ready:true,online:true,phase:"idle",group:"US"}]});
     return sendJson(response,{source:"hardware-quality",nodes:{"node-2":{},"node-0":{hq:{...hq,scores:{...hq.scores,gpu:3100,total:19657},compute:45123}},"node-1":{hq}}});
   }
   if (fixture.ui && url.pathname === "/api/admin/client/list") return sendJson(response, nodeList(fixture.nodes).map(node => fixture.docs ? node : ({ ...node, capability_ping: false })));

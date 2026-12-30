@@ -11,6 +11,7 @@ export type HardwareKey = keyof typeof hqLabels;
 export type ScoreKey = Exclude<HardwareKey, "single" | "multi">;
 export type Hardware = {
   at: number;
+  partial?: boolean;
   version?: string;
   mode: "standard" | "deep";
   scores: Partial<Record<ScoreKey, number>>;
@@ -50,8 +51,11 @@ export const components = (h: Hardware): ScoreKey[] =>
     : ["cpu", "gpu", "memory", "disk"];
 export const score = (h: Hardware, k: HardwareKey) =>
   k === "single" || k === "multi" ? h[k] : h.scores[k];
+export const incomplete = (h: Hardware) =>
+  !!h.partial || components(h).some((k) => h.scores[k] == null);
 export function fraction(h: Hardware, k: HardwareKey) {
   if (k === "single" || k === "multi") return "GB5";
+  if (k === "total" && incomplete(h)) return "部分实测";
   const p = h.pct[k];
   return p == null ? "暂无分位" : "分位 " + p + "%";
 }
@@ -62,7 +66,8 @@ export function comparable(a: Hardware, b: Hardware, k: HardwareKey) {
     a.version === b.version &&
     a.mode === b.mode &&
     (k !== "total" ||
-      (components(a).join() === components(b).join() &&
+      (incomplete(a) === incomplete(b) &&
+        components(a).join() === components(b).join() &&
         components(a).every(
           (key) => (a.scores[key] != null) === (b.scores[key] != null),
         )))

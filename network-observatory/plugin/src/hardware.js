@@ -50,6 +50,9 @@ function project(result) {
   });
   const summary = {
     at,
+    partial:
+      data.state === "partial" ||
+      ["cpu", "memory", "disk"].some((k) => scores[k] == null),
     scores,
     pct,
     single: numeric(gb?.single),

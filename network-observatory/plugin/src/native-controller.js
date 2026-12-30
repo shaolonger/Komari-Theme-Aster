@@ -437,7 +437,7 @@ function registerNativeController(ctx) {
     });
     route("GET", `/workers/${role}/:id/update-policy`, false, (req, res, s) => {
       const w = auth(req, res, s);
-      if (w) respond(res, 200, { enabled: s.updatePolicies?.[w.key]?.enabled === true, release: RUNNER_RELEASE, version: s.workers[w.key]?.version || "", instanceId: s.workers[w.key]?.instanceId || "", busy: workerBusy(s, w) });
+      if (w) respond(res, 200, { prepareHQ: measurements.prepareHQ(s,w), enabled: s.updatePolicies?.[w.key]?.enabled === true, release: RUNNER_RELEASE, version: s.workers[w.key]?.version || "", instanceId: s.workers[w.key]?.instanceId || "", busy: workerBusy(s, w) });
     });
     route("POST", `/workers/${role}/:id/maintenance`, false, (req, res, s) => {
       const w = auth(req, res, s);
@@ -455,17 +455,22 @@ function registerNativeController(ctx) {
         respond(res, 200, { ok: true }); return;
       }
       if (b.action === "claim") {
+        if (b.prepareHQ && (b.automatic !== true || !measurements.prepareHQ(s,w))) {
+          respond(res, 409, { error: "HQ 自动准备未授权或已就绪" }); return;
+        }
         if (b.automatic && s.updatePolicies?.[w.key]?.enabled !== true) { respond(res, 409, { error: "自动更新未启用" }); return; }
         if (b.version !== RUNNER_RELEASE.version) throw new Error("目标探测器版本与面板不兼容");
         if ((lease && lease.until > Date.now()) || workerBusy(s, w)) {
           respond(res, 409, { error: "测量端忙，等待当前测量完成后重试" }); return;
         }
         const id = crypto.randomBytes(16).toString("hex");
-        leases[w.key] = { id, until: Date.now() + 600000 };
+        leases[w.key] = { id, prepareHQ:b.prepareHQ === true, until: Date.now() + 600000 };
         (s.updates ||= {})[w.key] = { state: "updating", message: "已进入维护，正在验证并更新探测器", at: new Date().toISOString() };
         save(s); respond(res, 200, { lease: id }); return;
       }
       if (b.action !== "release" || !lease || b.lease !== lease.id) throw new Error("维护租约无效");
+      if (lease.prepareHQ && typeof b.hqPreparation === "string" && b.hqPreparation)
+        measurements.prepared(s,w,b.hqPreparation);
       delete leases[w.key];
       (s.updates ||= {})[w.key] = { state: ["ok", "failed", "waiting"].includes(b.state) ? b.state : "failed", message: M.text(b.message, 300), at: new Date().toISOString() };
       save(s); respond(res, 200, { ok: true });
@@ -508,7 +513,7 @@ function registerNativeController(ctx) {
                   "full-mtr",
                   "speed-intervals",
                   "http-speed", "public-speed", "tcp-quality", "tcpquality-full", "nodequality-full",
-                  ...(role === "node" ? [...DIAGNOSTICS, "hardware-quality", "browser-check", "browser-ready", "stance-ip"] : []),
+                  ...(role === "node" ? [...DIAGNOSTICS, "hardware-quality", "hq-prepare", "browser-check", "browser-ready", "stance-ip"] : []),
                 ].includes(f),
               )
             : [],
@@ -532,6 +537,7 @@ function registerNativeController(ctx) {
         save(s, true);
         respond(res, 200, {
           ok: true,
+          checkHQ: measurements.checkHQ(s,w),
           activeJobIds: [measurements.active(s,w)?.id, ...workerJobs(s, w)
             .filter(
               (j) =>

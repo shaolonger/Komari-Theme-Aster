@@ -218,6 +218,16 @@ wait_for(lambda: len(worker_pids()) == 2 and set(worker_pids()) != before, timeo
 updater_spec = importlib.util.spec_from_file_location("updater", ROOT / "updater.py")
 updater = importlib.util.module_from_spec(updater_spec)
 updater_spec.loader.exec_module(updater)
+if OPENRC:
+    with patch.object(updater, "install_diagnostic_tools") as install, patch.object(updater, "download") as fetch:
+        try:
+            updater.prepare_hq(agent.native)
+        except ValueError as error:
+            assert "768 MiB" in str(error), error
+        else:
+            raise AssertionError("HQ preparation must skip a 128 MiB worker")
+        install.assert_not_called()
+        fetch.assert_not_called()
 archive = Path("/fixture") / release["archive"]
 creds_before = {path: path.read_bytes() for path in [CONFIG / "agent.json", CONFIG / f"probe-{PROBE}.json", CONFIG / "install-profile"]}
 args = SimpleNamespace(command="auto", server_url="", node_uuid=NODE, probe_id="", profile="preserve")

@@ -5,6 +5,7 @@ import {
   comparable,
   components,
   fraction,
+  incomplete,
   hqKeys,
   hqLabels,
   score,
@@ -82,7 +83,7 @@ export function HardwareDetail({
       <section>
         <div className="pf-row">
           <div>
-            <h2>硬件性能 · HQ</h2>
+            <h2>硬件性能 · HQ{incomplete(h) ? " · 部分实测" : ""}</h2>
             <small>
               最近有效报告 · {new Date(h.at).toLocaleString()} ·{" "}
               {h.mode === "deep" ? "深度" : "标准"} {h.version}

@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tarfile
+import platform
 import time
 import urllib.parse
 import urllib.request
@@ -150,9 +152,12 @@ class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
 
 def download(url, output, limit):
     opener = urllib.request.build_opener(HTTPSRedirect())
+    deadline = time.monotonic() + 150
     with opener.open(url, timeout=30) as response, open(output, "wb") as file:
         size = 0
         while True:
+            if time.monotonic() > deadline:
+                raise ValueError("下载超时")
             block = response.read(65536)
             if not block:
                 break
@@ -229,20 +234,97 @@ def install_diagnostic_tools(missing):
         executable = shutil.which(manager)
         if not executable:
             continue
-        packages = [tool for tool in ("bash", "curl", "jq", "python3", "bc") if tool in missing]
+        packages = [tool for tool in ("bash", "curl", "jq", "python3", "bc", "sysbench", "fio") if tool in missing]
         if "dig" in missing:
             packages.append(dns_package)
         if not packages:
             return
         env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
         if manager == "apt-get":
+            if "fio" in packages or "sysbench" in packages:
+                install_args.append("--no-remove")
             subprocess.run([executable, "update"], check=True, timeout=90, env=env)
         subprocess.run([executable, *install_args, *packages], check=True, timeout=120, env=env)
         return
     raise ValueError("未找到受支持的系统包管理器")
 
 
-def repair_diagnostics(agent, configs, policies, missing):
+# Official archives. Never accept an archive name, checksum or shell from the server.
+GB5 = {
+    "x86_64": ("Linux", "32037e55c3dc8f360fe16b7fbb188d31387ea75980e48d8cf028330e3239c404"),
+    "aarch64": ("LinuxARMPreview", "9eb3ca9ec32abf0ebe1c64002b19108bfea53c411c6b556b0c2689514b8cbd6f"),
+}
+
+
+def install_gb5(destination, architecture):
+    variant, expected = GB5[architecture]
+    folder = "Geekbench-5.5.1-" + variant
+    required = {"geekbench5", "geekbench_" + architecture, "geekbench.plar"}
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Geekbench 缓存目录异常，请检查权限")
+    with tempfile.TemporaryDirectory(prefix=".gb5-", dir=ROOT) as temporary:
+        archive, stage = Path(temporary) / "gb5.tar.gz", Path(temporary) / "bin"
+        download("https://cdn.geekbench.com/" + folder + ".tar.gz", archive, 120 * 1024**2)
+        digest = hashlib.sha256()
+        with archive.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(65536), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError("Geekbench 5 下载校验失败")
+        stage.mkdir()
+        with tarfile.open(archive, "r:gz") as bundle:
+            for entry in bundle:
+                name = entry.name.split("/")[-1]
+                if entry.isdir() and entry.name == folder:
+                    continue
+                if (not entry.isfile() or entry.name != folder + "/" + name or
+                        not 0 < entry.size <= 80 * 1024**2):
+                    raise ValueError("Geekbench 5 压缩包结构异常")
+                if architecture == "aarch64" and name == "geekbench_armv7":
+                    continue
+                if name not in required:
+                    raise ValueError("Geekbench 5 文件异常")
+                required.remove(name)
+                with bundle.extractfile(entry) as source, (stage / name).open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                (stage / name).chmod(0o644 if name.endswith(".plar") else 0o755)
+        if required:
+            raise ValueError("Geekbench 5 文件不完整")
+        stage.chmod(0o755)
+        stage.rename(destination)
+
+
+def prepare_hq(native):
+    # No privileged execution of benchmarks, even for version checks.
+    available = native.hq_capacity(STATE)
+    missing = set(native.HQ_TOOLS) - set(native.hq_available(verify=False))
+    packages = missing - {"geekbench5"}
+    architecture = platform.machine()
+    gb = "geekbench5" in missing and available >= 950
+    supported = architecture in GB5 and platform.libc_ver()[0] == "glibc"
+    if packages or (gb and supported):
+        if min(shutil.disk_usage(p).free for p in (ROOT, STATE, "/")) < 2 * 1024**3:
+            raise ValueError("自动准备 HQ 需要至少 2 GiB 可用空间")
+        # Limit retries on unavailable repositories / slow links across restarts.
+        stamp = ROOT / ".hq-attempt"
+        if stamp.exists() and 0 <= time.time() - stamp.stat().st_mtime < 6 * 3600:
+            raise ValueError("上次准备未完成，6 小时内不重复安装")
+        atomic_write(stamp, b"")
+        if packages:
+            install_diagnostic_tools(packages)
+        if gb and supported and native.hq_capacity(STATE) >= 950:
+            install_gb5(native.HQ_CACHE, architecture)
+        if packages - set(native.hq_available(verify=False)):
+            raise ValueError("软件源未能补齐 HQ 工具")
+        stamp.unlink()
+    if available < 950:
+        return "可用内存不足 950 MiB，跳过 CPU/GPU"
+    if gb and not supported:
+        return "该平台无适配的 Geekbench 5 包，仅检测可用分项"
+    return "HQ 依赖检查完成，等待探测器验证"
+
+
+def repair_diagnostics(agent, configs, policies, missing, hq=False):
     if any(policy.get("busy") for policy in policies) or any(
         service(service_name(config), "status", check=False).returncode != 0 for config in configs
     ):
@@ -252,15 +334,28 @@ def repair_diagnostics(agent, configs, policies, missing):
     if any(policy["release"] != release for policy in policies):
         return
     leases = []
+    hq_message = ""
     state, message = "waiting", "等待同机测量端空闲后补齐 IP 质量与解锁检测依赖"
     try:
         for config in configs:
-            lease = agent.api_request(config, "maintenance", method="POST", body={"action": "claim", "version": release["version"], "automatic": True})
+            claim = {"action": "claim", "version": release["version"], "automatic": True}
+            if hq and config.get("role") == "node":
+                claim["prepareHQ"] = True
+            lease = agent.api_request(config, "maintenance", method="POST", body=claim)
             leases.append((config, lease["lease"]))
-        install_diagnostic_tools(missing)
-        if agent.native.missing_diagnostic_tools():
-            raise ValueError("安装后仍有检测依赖不可用")
-        state, message = "ok", "已补齐 IP 质量与解锁检测依赖"
+        if hq:
+            try:
+                hq_message = prepare_hq(agent.native)
+                state, message = "ok", hq_message
+            except (OSError, ValueError, tarfile.TarError, EOFError, subprocess.SubprocessError) as exc:
+                print(str(exc), file=sys.stderr)
+                hq_message = str(exc) if isinstance(exc, ValueError) else "HQ 准备未完成，请检查软件源、下载和维护日志"
+                state, message = "failed", hq_message
+        else:
+            install_diagnostic_tools(missing)
+            if agent.native.missing_diagnostic_tools():
+                raise ValueError("安装后仍有检测依赖不可用")
+            state, message = "ok", "已补齐 IP 质量与解锁检测依赖"
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if not isinstance(error, urllib.error.HTTPError) or error.code != 409:
             state, message = "failed", "补齐检测依赖未完成，下次维护会重试；请检查本机维护日志和软件源"
@@ -268,7 +363,10 @@ def repair_diagnostics(agent, configs, policies, missing):
     finally:
         for config, lease in leases:
             try:
-                agent.api_request(config, "maintenance", method="POST", body={"action": "release", "lease": lease, "state": state, "message": message})
+                body = {"action": "release", "lease": lease, "state": state, "message": message}
+                if hq_message and config.get("role") == "node":
+                    body["hqPreparation"] = hq_message
+                agent.api_request(config, "maintenance", method="POST", body=body)
             except (OSError, ValueError):
                 pass  # The lease also has a server-side deadline.
 
@@ -291,9 +389,10 @@ def perform(args):
         raise ValueError("未找到已有凭证；首次安装请勿使用 --upgrade")
     auto = args.command == "auto"
     missing = []
-    if (repair_only or (auto and manager() == "openrc")) and any(c["role"] == "node" for c in configs):
+    can_repair = (repair_only or (auto and manager() == "openrc")) and any(c["role"] == "node" for c in configs)
+    if can_repair:
         missing = agent.native.missing_diagnostic_tools()
-    if repair_only and not missing:
+    elif repair_only:
         return
     if args.command == "manual":
         if args.node_uuid and args.probe_id:
@@ -321,8 +420,13 @@ def perform(args):
         if auto and any(p.get("enabled") for p in policies):
             report("本机另有接入身份尚未允许自动更新，等待管理员授权")
         return
+    # Use separate leases so failures in the optional DNS packages cannot
+    # permanently suppress HQ maintenance (and vice versa).
     if missing:
         repair_diagnostics(agent, configs, policies, missing)
+    if can_repair and any(
+            c["role"] == "node" and p.get("prepareHQ") is True for c, p in zip(configs, policies)):
+        repair_diagnostics(agent, configs, policies, [], hq=True)
     if repair_only:
         return
     release = policies[0]["release"]

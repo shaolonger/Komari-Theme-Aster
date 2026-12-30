@@ -2,7 +2,7 @@
 
 面向 Komari 的服务器监控与资产管理主题，由 shaolonger 独立维护。提供节点总览、VPS 工作台、多目标 Ping 分析、节点比较与可离线保存的全面报告。
 
-[VPS 性能观测](docs/performance.md)直接运行 [HardwareQuality（HQ）](https://github.com/xykt/HardwareQuality)。晶透亮色和暗色卡片显示 HQ 综合分、分项分位和测量值，有 GPU 成绩时自动增加一列。节点详情提供分项趋势，天梯提供 HQ 排行和独立的 Spare Cores 单核型号参考。升级后需要在性能观测中单独创建 HQ 方案。
+[VPS 性能观测](docs/performance.md)直接运行 [HardwareQuality（HQ）](https://github.com/xykt/HardwareQuality)。晶透亮色和暗色卡片显示 HQ 综合分、分项分位和测量值，有 GPU 成绩时自动增加一列。节点详情提供分项趋势，天梯提供 HQ 排行和独立的 Spare Cores 单核型号参考。自 1.55.0 起，可为开启自动更新的节点按需准备 HQ 依赖。已有 HQ 方案需在性能观测中勾选「自动补齐 HQ 依赖」并保存。
 
 ## 安装与迁移
 

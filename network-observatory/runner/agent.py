@@ -34,7 +34,7 @@ CONFIG_PATH = Path("/etc/aster-network-observatory/agent.json")
 SERVICE_NAME = "aster-network-observatory-agent.service"
 SERVICE_DIR = Path("/usr/local/libexec/aster-network-observatory")
 INIT_DIR = Path("/etc/init.d")
-RUNNER_VERSION = "1.24.0"
+RUNNER_VERSION = "1.25.0"
 RUN_INSTANCE = uuid.uuid4().hex
 POLL_SECONDS = 15
 REQUEST_TIMEOUT = 25
@@ -244,6 +244,7 @@ def traffic_cycle():
 
 
 def heartbeat(config, stop):
+    verify_hq, verified_at, previous, usable = False, None, [], []
     # A long route/throughput test must not make a healthy worker appear offline.
     while not stop.is_set():
         try:
@@ -260,8 +261,20 @@ def heartbeat(config, stop):
             observations = {}
             tools = [x for x in ("curl", "nexttrace", "traceroute", "mtr", "iperf3", "openssl", "nping") if shutil.which(x)]
             if config.get("role", "node") == "node":
-                features.append("hardware-quality")
-                tools.extend(tool for tool in native.HQ_TOOLS if tool not in tools and shutil.which(tool, path=native.HQ_PATH))
+                features.extend(("hardware-quality", "hq-prepare"))
+                found = native.hq_available(verify=False)
+                if verify_hq and not active:
+                    if previous != found or verified_at is None or time.monotonic() - verified_at > 600:
+                        try:
+                            native.hq_capacity(STATE_DIR)
+                        except (ValueError, OSError):
+                            usable = found  # No child processes on constrained workers.
+                        else:
+                            usable = native.hq_available()
+                        previous, verified_at = found, time.monotonic()
+                else:
+                    verified_at = None
+                tools.extend(tool for tool in (usable if verified_at is not None else found) if tool not in tools)
                 missing = native.missing_diagnostic_tools()
                 observations["missingDiagnosticTools"] = missing
                 if not missing:
@@ -271,6 +284,7 @@ def heartbeat(config, stop):
                         features.append("browser-ready")
                 observations["trafficReset"] = traffic_cycle()
             response = api_request(config, "heartbeat", method="POST", body={"version": RUNNER_VERSION, "instanceId": RUN_INSTANCE, "tools": tools, "authScheme": native.auth_scheme(), "features": features, "activeJobIds": list(dict.fromkeys(active)), **observations})
+            verify_hq = response.get("checkHQ") is True
             if "activeJobIds" in response:
                 allowed = set(response["activeJobIds"])
                 global _helper_allowed
