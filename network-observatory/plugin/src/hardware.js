@@ -1,5 +1,6 @@
 // Project one HardwareQuality measurement at a time. Never forward raw JSON, URLs,
 // IPs, device serials, or logs through the public performance endpoints.
+const fs = require("fs");
 const path = require("path");
 const { UUID } = require("./model.js");
 const { jsonState } = require("./json-state.js");
@@ -100,7 +101,13 @@ function project(result) {
       ? gb.url
       : undefined,
   };
-  return { id, summary, detail, info };
+  return {
+    id,
+    summary,
+    detail,
+    info,
+    archived: !!(data.rawJson || data.cleanLog || data.reportUrl),
+  };
 }
 function hardwareStore(directory, missing) {
   const files = new Map();
@@ -115,7 +122,74 @@ function hardwareStore(directory, missing) {
     }
     return files.get(uuid);
   }
+  // Keep private artifacts out of the cached projections and public APIs.
+  function archive(uuid, id) {
+    if (!UUID.test(uuid) || (id && !UUID.test(id)))
+      throw new Error("无效报告标识");
+    return jsonState(
+      path.join(directory, uuid + "." + (id || "reports") + ".json"),
+      missing,
+      () => (id ? null : []),
+    );
+  }
+  function reports(uuid) {
+    return archive(uuid)
+      .read()
+      .filter((v) => v.at >= Date.now() - retention);
+  }
+  function report(uuid, id) {
+    if (reports(uuid).some((v) => v.id === id)) return archive(uuid, id).read();
+  }
+  function storeReport({ nodeUuid: uuid, id, data, mode, completedAt }) {
+    const at = Date.parse(completedAt);
+    if (!UUID.test(id) || !Number.isFinite(at) || at < Date.now() - retention)
+      return;
+    const index = archive(uuid),
+      previous = index.read();
+    if (previous.some((v) => v.id === id)) return;
+    const meta = {
+      id,
+      at,
+      mode,
+      state: ["partial", "ok"].includes(data.state) ? data.state : "failed",
+    };
+    const text = (s, n) => (typeof s === "string" ? s.slice(0, n) : "");
+    const url = text(data.reportUrl, 256);
+    archive(uuid, id).write({
+      ...meta,
+      diagnostic: text(data.diagnostic, 500),
+      cleanLog: text(data.cleanLog, 32000),
+      rawJson: text(data.rawJson, 131072),
+      snapshot:
+        typeof data.snapshot === "string" &&
+        data.snapshot.length <= 262144 &&
+        /^[a-z0-9+/]+=*$/i.test(data.snapshot)
+          ? data.snapshot
+          : "",
+      reportUrl:
+        /^https:\/\/report\.check\.place\/hardware\/[a-z0-9_-]{1,100}\.svg$/i.test(
+          url,
+        )
+          ? url
+          : "",
+    });
+    const kept = [
+      meta,
+      ...previous.filter((v) => v.at >= Date.now() - retention),
+    ].slice(0, 32);
+    index.write(kept);
+    for (const v of previous) {
+      if (!UUID.test(v.id) || kept.some((k) => k.id === v.id)) continue;
+      const old = path.join(directory, uuid + "." + v.id + ".json");
+      try {
+        fs.unlinkSync(old);
+      } catch (e) {
+        if (!missing(e, old)) throw e;
+      }
+    }
+  }
   function record(result) {
+    if (result.data?.kind === "hardware-quality") storeReport(result);
     const row = project(result);
     if (!row) return;
     const target = file(result.nodeUuid),
@@ -138,7 +212,14 @@ function hardwareStore(directory, missing) {
   }
   return {
     record,
+    reports,
+    report,
     history,
+    reportId(uuid) {
+      const row = file(uuid).read()[0];
+      if (row?.archived && row.summary.at >= Date.now() - retention)
+        return row.id;
+    },
     latest(uuid) {
       const s = file(uuid).read()[0]?.summary;
       if (s && s.at >= Date.now() - retention) return s;

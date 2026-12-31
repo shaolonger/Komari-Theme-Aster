@@ -1,10 +1,10 @@
 [Unit]
-Description=Check local HQ wakeups and hourly Aster maintenance
+Description=Check opt-in Aster runner maintenance hourly
 
 [Timer]
-OnCalendar=*-*-* *:*:00
-AccuracySec=5s
-RandomizedDelaySec=20s
+OnBootSec=2min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
 Persistent=true
 Unit=aster-network-observatory-update.service
 

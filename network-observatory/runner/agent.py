@@ -34,7 +34,7 @@ CONFIG_PATH = Path("/etc/aster-network-observatory/agent.json")
 SERVICE_NAME = "aster-network-observatory-agent.service"
 SERVICE_DIR = Path("/usr/local/libexec/aster-network-observatory")
 INIT_DIR = Path("/etc/init.d")
-RUNNER_VERSION = "1.25.1"
+RUNNER_VERSION = "1.26.0"
 RUN_INSTANCE = uuid.uuid4().hex
 POLL_SECONDS = 15
 REQUEST_TIMEOUT = 25
@@ -243,22 +243,7 @@ def traffic_cycle():
     return cycle(day, date.today()) if day else None
 
 
-def hq_wakeup(config, requested):
-    # A content-free hint only. The privileged updater authenticates separately
-    # and rechecks the plan and every local identity before taking a lease.
-    marker = STATE_DIR / ("node-" + config["nodeUuid"]) / ".hq-request"
-    if requested:
-        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        try:
-            os.utime(fd)
-        finally:
-            os.close(fd)
-    else:
-        marker.unlink(missing_ok=True)
-
-
 def heartbeat(config, stop):
-    verify_hq, verified_at, previous, usable = False, None, [], []
     # A long route/throughput test must not make a healthy worker appear offline.
     while not stop.is_set():
         try:
@@ -267,7 +252,10 @@ def heartbeat(config, stop):
             if helper_tasks is not None:
                 features.append("tcpquality-full")
                 try:
-                    if "nodequality-full" in tcpquality_request("capabilities").get("operations", []):
+                    operations = tcpquality_request("capabilities").get("operations", [])
+                    if "hardware-quality" in operations and config.get("role", "node") == "node":
+                        features.append("hq-native")
+                    if "nodequality-full" in operations:
                         features.append("nodequality-full")
                 except (OSError, ValueError, TypeError):
                     pass  # Older helpers only support TcpQuality.
@@ -275,20 +263,6 @@ def heartbeat(config, stop):
             observations = {}
             tools = [x for x in ("curl", "nexttrace", "traceroute", "mtr", "iperf3", "openssl", "nping") if shutil.which(x)]
             if config.get("role", "node") == "node":
-                features.extend(("hardware-quality", "hq-prepare", "hq-wakeup"))
-                found = native.hq_available(verify=False)
-                if verify_hq and not active:
-                    if previous != found or verified_at is None or time.monotonic() - verified_at > 600:
-                        try:
-                            native.hq_capacity(STATE_DIR)
-                        except (ValueError, OSError):
-                            usable = found  # No child processes on constrained workers.
-                        else:
-                            usable = native.hq_available()
-                        previous, verified_at = found, time.monotonic()
-                else:
-                    verified_at = None
-                tools.extend(tool for tool in (usable if verified_at is not None else found) if tool not in tools)
                 missing = native.missing_diagnostic_tools()
                 observations["missingDiagnosticTools"] = missing
                 if not missing:
@@ -298,12 +272,6 @@ def heartbeat(config, stop):
                         features.append("browser-ready")
                 observations["trafficReset"] = traffic_cycle()
             response = api_request(config, "heartbeat", method="POST", body={"version": RUNNER_VERSION, "instanceId": RUN_INSTANCE, "tools": tools, "authScheme": native.auth_scheme(), "features": features, "activeJobIds": list(dict.fromkeys(active)), **observations})
-            verify_hq = response.get("checkHQ") is True
-            if config.get("role", "node") == "node" and "wakeHQ" in response:
-                try:
-                    hq_wakeup(config, response["wakeHQ"] is True)
-                except OSError:
-                    pass  # Hourly maintenance remains the fallback.
             if "activeJobIds" in response:
                 allowed = set(response["activeJobIds"])
                 global _helper_allowed
@@ -555,7 +523,7 @@ def flush_results(config):
             continue  # The sending worker won the delivery race.
         if payload.get("id") != file.stem:
             raise ValueError("结果缓存 ID 不一致")
-        full = payload.get("data", {}).get("kind") in {"tcpquality-full", "nodequality-full"}
+        full = payload.get("data", {}).get("kind") in {"tcpquality-full", "nodequality-full", "hardware-quality"}
         if not full and time.time() - payload.get("createdAt", 0) > 7 * 86400:
             remove_result(file)
             continue
@@ -621,7 +589,7 @@ def flush_helper_starts(config):
             if not first_attempt:
                 raise  # A prior request may have started the measurement.
             persist_result(config, task_id, {"kind": payload.get("kind", "tcpquality-full"), "state": "failed",
-                "diagnostic": "完整 TcpQuality 执行器未连接；请检查服务后重新检测"})
+                "diagnostic": "完整检测执行器未连接；请检查服务后重新检测"})
             remove_result(file)
             continue
         remove_result(file)
@@ -638,7 +606,7 @@ def collect_helper_results(config):
         result = tcpquality_request("status", id=task["id"], nodeUuid=config["nodeUuid"])
         data = result.get("data")
         revision = result.get("revision")
-        if result.get("state") == "complete" and isinstance(data, dict) and data.get("kind") in {"tcpquality-full", "nodequality-full"} and type(revision) is int and revision > 0:
+        if result.get("state") == "complete" and isinstance(data, dict) and data.get("kind") in {"tcpquality-full", "nodequality-full", "hardware-quality"} and type(revision) is int and revision > 0:
             target = folder / (task["id"] + ".json")
             if not target.exists():
                 persist_result(config, task["id"], data, revision=revision)
@@ -649,9 +617,7 @@ def _native_task(config, task, listeners):
         raise ValueError("原生任务 ID 无效")
     task_id = task["id"]
     try:
-        if task.get("operation") == "hardware-quality" and config.get("role", "node") == "node":
-            data = native.hardware_quality(task["options"], outbox_dir(config))
-        elif task.get("operation") == "listen":
+        if task.get("operation") == "listen":
             options = task.get("options") or {}
             listener = native.Listener(options.get("port"), options.get("password"), options.get("peerScheme"))
             listeners[task_id] = listener
@@ -673,7 +639,7 @@ def _native_task(config, task, listeners):
         except urllib.error.HTTPError as error:
             if error.code in {401, 409}:
                 if cached and error.code == 409:
-                    retain_orphan(cached) if data.get("kind") in {"tcpquality-full", "nodequality-full"} else remove_result(cached)
+                    retain_orphan(cached) if data.get("kind") in {"tcpquality-full", "nodequality-full", "hardware-quality"} else remove_result(cached)
                 return
             if attempt == 2:
                 raise
@@ -733,7 +699,7 @@ def run_daemon(config_path, stop=None):
                             del listeners[key]
                     if native_response.get("task"):
                         task = native_response["task"]
-                        if task.get("operation") in {"tcpquality-full", "nodequality-full"}:
+                        if task.get("operation") in {"tcpquality-full", "nodequality-full", "hardware-quality"}:
                             persist_helper_start(config, task)
                             # A claimed task is authorized even before the next heartbeat.
                             with _helper_allowed_lock:

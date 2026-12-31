@@ -532,9 +532,11 @@ const server = createServer(async (request, response) => {
     const now=Date.now();
     if(url.pathname.endsWith("/ladder"))return sendJson(response,{date:"2026-12-17",items:[{name:"AMD EPYC 9R14",rank:1,score:152}]});
     const hq={scores:{total:16557,cpu:7416,memory:7904,disk:1237},pct:{total:1.1,cpu:1.7,memory:2.7,disk:2},at:now,single:531,multi:516,cores:1,latency:228,iops:168,mode:"standard"};
-    if(url.pathname.endsWith("/history"))return sendJson(response,{source:"hardware-quality",hq:[{...hq,io:[[673,6380,168,1600]]},{...hq,at:now-86400000}]});
-    if(url.pathname.endsWith("/settings"))return sendJson(response,{source:"hardware-quality",supportsPreparation:true,revision:1,config:{enabled:true,plans:[],autoUpdate:true,display:true},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"test-0",ready:true,online:true,phase:"idle",group:"US"}]});
-    return sendJson(response,{source:"hardware-quality",nodes:{"node-2":{},"node-0":{hq:{...hq,scores:{...hq.scores,gpu:3100,total:19657},compute:45123}},"node-1":{hq}}});
+    const report={id:"round-1",mode:"standard",at:now,state:"ok"};
+    if(url.pathname.endsWith("/reports/round-1")) return sendJson(response,{...report,cleanLog:"HardwareQuality terminal report",snapshot:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="700" height="400"><text x="20" y="60">HardwareQuality</text></svg>').toString("base64"),rawJson:JSON.stringify({Benchmark:{total:16557}})});
+    if(url.pathname.endsWith("/history"))return sendJson(response,{source:"hardware-quality",reports:[report],hq:[{...hq,io:[[673,6380,168,1600]]},{...hq,at:now-86400000}]});
+    if(url.pathname.endsWith("/settings"))return sendJson(response,{source:"hardware-quality",nativeHQ:true,revision:1,config:{enabled:true,plans:[],autoUpdate:true,display:true},zones:["Asia/Shanghai"],nodes:[{uuid:"node-0",name:"test-0",ready:true,online:true,phase:"idle",group:"US"}]});
+    return sendJson(response,{source:"hardware-quality",nodes:{"node-2":{},"node-0":{hq:{...hq,scores:{...hq.scores,gpu:3100,total:19657},compute:45123}},"node-1":{hq,reportId:"round-1"}}});
   }
   if (fixture.ui && url.pathname === "/api/admin/client/list") return sendJson(response, nodeList(fixture.nodes).map(node => fixture.docs ? node : ({ ...node, capability_ping: false })));
   if (fixture.ui && url.pathname === "/api/admin/ping") return sendJson(response, fixturePingTaskNames(fixture).map((name, index) => ({ id: index + 1, name, type: "icmp", interval: 60, clients: nodeList(fixture.nodes).map((node) => node.uuid) })));

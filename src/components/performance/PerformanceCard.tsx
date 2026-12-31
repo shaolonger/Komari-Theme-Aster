@@ -23,7 +23,9 @@ function HardwareCard({
   h,
   uuid,
   model,
+  reportId,
 }: {
+  reportId?: string;
   h: Hardware;
   uuid: string;
   model?: string;
@@ -99,8 +101,8 @@ function HardwareCard({
             hour12: false,
           })}
         </time>
-        <Link to={hqPath(uuid)}>
-          评分明细
+        <Link to={hqPath(uuid) + (reportId ? "&report=" + reportId : "")}>
+          {reportId ? "完整报告" : "评分明细"}
           <ArrowUpRight aria-hidden />
         </Link>
       </footer>
@@ -122,7 +124,15 @@ export default function PerformanceCard({ uuid }: { uuid: string }) {
             : "正在读取性能摘要…"}
       </small>
     );
-  if (node.hq) return <HardwareCard h={node.hq} uuid={uuid} model={model} />;
+  if (node.hq)
+    return (
+      <HardwareCard
+        h={node.hq}
+        reportId={node.reportId}
+        uuid={uuid}
+        model={model}
+      />
+    );
   return (
     <div className="crystal-panel perf-card">
       硬件性能 · 暂无有效 HQ 评分　<Link to={hqPath(uuid)}>查看详情 ↗</Link>

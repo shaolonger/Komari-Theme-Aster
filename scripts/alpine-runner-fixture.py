@@ -101,22 +101,17 @@ spec.loader.exec_module(agent)
 assert agent.worker_capacity() == 1
 
 if OPENRC:
-    # The installed HQ worker must honor the real container limit before
-    # downloading the script, creating a workspace or starting a benchmark.
-    assert not hasattr(agent.native, "performance")
+    # The unprivileged worker must not execute HQ, irrespective of memory limits.
     total, available, _ = agent.native.performance_capacity()
     assert 0 <= available <= total <= 128 and total > 0, (total, available)
-    with tempfile.TemporaryDirectory() as folder, patch.object(agent.native, "download") as download:
-        for mode in ("standard", "deep"):
-            try:
-                agent.native.hardware_quality({"mode": mode, "timeoutMinutes": 30}, folder)
-            except ValueError as error:
-                assert "192 / 96 MiB" in str(error), error
-            else:
-                raise AssertionError("HQ must skip a 128 MiB worker")
+    with patch.object(agent.native, "download") as download:
+        try:
+            agent.native.measure({"operation": "hardware-quality", "options": {}})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("HQ requires the privileged full helper")
         download.assert_not_called()
-        assert not list(Path(folder).iterdir())
-        print("HQ skipped both modes under the installed worker's memory limit:", total, "MiB")
 
 
 def configure(probe="", reuse=False):
@@ -218,16 +213,7 @@ wait_for(lambda: len(worker_pids()) == 2 and set(worker_pids()) != before, timeo
 updater_spec = importlib.util.spec_from_file_location("updater", ROOT / "updater.py")
 updater = importlib.util.module_from_spec(updater_spec)
 updater_spec.loader.exec_module(updater)
-if OPENRC:
-    with patch.object(updater, "install_diagnostic_tools") as install, patch.object(updater, "download") as fetch:
-        try:
-            updater.prepare_hq(agent.native)
-        except ValueError as error:
-            assert "192 / 96 MiB" in str(error), error
-        else:
-            raise AssertionError("HQ preparation must skip a 128 MiB worker")
-        install.assert_not_called()
-        fetch.assert_not_called()
+assert not hasattr(updater, "prepare_hq")
 archive = Path("/fixture") / release["archive"]
 creds_before = {path: path.read_bytes() for path in [CONFIG / "agent.json", CONFIG / f"probe-{PROBE}.json", CONFIG / "install-profile"]}
 args = SimpleNamespace(command="auto", server_url="", node_uuid=NODE, probe_id="", profile="preserve")

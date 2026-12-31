@@ -7,6 +7,7 @@ import {
   todayInShanghai,
 } from "../network/FullScheduleEditor";
 import type { ReportTiming } from "@/services/reportObservatory";
+import { hqPath } from "./hardware";
 import { api } from "./api";
 import "@/styles/network-reports.css";
 import "./workspace.css";
@@ -16,7 +17,6 @@ type Plan = {
   name: string;
   enabled: boolean;
   scheduled: boolean;
-  prepare?: boolean;
   mode: "standard" | "deep";
   timeoutMinutes: number;
   timing: ReportTiming;
@@ -29,7 +29,6 @@ type Config = {
   expanded: boolean;
   publish: boolean;
   autoUpdate: boolean;
-  manualTools?: string[];
   plans: Plan[];
 };
 type Node = {
@@ -37,22 +36,21 @@ type Node = {
   name: string;
   group: string;
   ready: boolean;
-  missing?: string[];
-  autoUpdate?: boolean;
-  canPrepare?: boolean;
-  preparation?: { at: number; message: string };
   online: boolean;
   publicVisible: boolean;
-  waitUntil?: number;
-  fastPreparation?: boolean;
-  maintenance?: string;
-  phase: "installing" | "running" | "preparing" | "queued" | "idle";
+  phase: "running" | "queued" | "idle";
   nextAt?: number;
-  last?: { at: number; diagnostic: string; state: string };
+  last?: {
+    id: string;
+    archived?: boolean;
+    at: number;
+    diagnostic: string;
+    state: string;
+  };
 };
 type Settings = {
+  nativeHQ?: boolean;
   source: string;
-  supportsPreparation?: boolean;
   config: Config;
   revision: number;
   zones: string[];
@@ -64,7 +62,6 @@ const fresh = (): Plan => ({
   name: "HQ 硬件质量检测",
   enabled: true,
   scheduled: true,
-  prepare: true,
   mode: "standard",
   timeoutMinutes: 120,
   clients: [],
@@ -87,25 +84,10 @@ const contains = (p: Plan, n: Node) =>
 const toggle = (list: string[], k: string) =>
   list.includes(k) ? list.filter((v) => v !== k) : [...list, k];
 function status(n: Node) {
-  if (n.phase === "installing") return "正在检查并安装 HQ 依赖";
-  if (!n.online && n.ready)
-    return n.phase === "idle" ? "离线" : "离线 · 等待节点上线";
   if (n.phase === "running") return "检测中";
-  if (n.phase === "preparing") {
-    if (n.maintenance) return n.maintenance;
-    if (n.preparation && Date.now() - n.preparation.at < 45000)
-      return "等待探测器复核工具";
-    return n.fastPreparation
-      ? "等待节点启动依赖检查"
-      : "等待每小时维护 · 建议升级探测器";
-  }
   if (n.phase === "queued") return "排队中";
   if (!n.online) return "离线";
-  if (!n.ready) return "请升级探测器";
-  if (n.missing?.length)
-    return n.missing.length === 1 && n.missing[0] === "geekbench5"
-      ? "可运行 Sysbench 和 fio"
-      : "不可用 " + n.missing.join("、");
+  if (!n.ready) return "请升级探测器并启用完整执行器";
   return "已就绪";
 }
 export default function PerformanceSettings({ visible }: { visible: boolean }) {
@@ -115,7 +97,12 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
     queryKey: cacheKey,
     queryFn: ({ signal }) => api<Settings>(path, "GET", undefined, signal),
     enabled: visible,
-    refetchInterval: visible ? 30000 : false,
+    refetchInterval: ({ state }) =>
+      !visible
+        ? false
+        : state.data?.nodes.some((n) => n.phase !== "idle")
+          ? 6000
+          : 30000,
     retry: false,
   });
   const [draft, edit] = useState<Pick<Settings, "config" | "revision">>();
@@ -125,10 +112,10 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
     [busy, work] = useState(false);
   const data = settings.data;
   if (!data) return <p>{settings.error?.message || "正在读取 HQ 设置…"}</p>;
-  if (data.source !== "hardware-quality")
+  if (data.source !== "hardware-quality" || !data.nativeHQ)
     return (
       <p>
-        独立 HardwareQuality 检测需要网络观测插件 1.34.0
+        独立 HardwareQuality 检测需要网络观测插件 1.36.0
         或以上版本，请先更新插件和探测器。
       </p>
     );
@@ -155,9 +142,8 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
   const selected = current
     ? data.nodes.filter((n) => contains(current, n))
     : [];
-  const active = selected.filter((n) => n.phase !== "idle");
-  const count = (phase: Node["phase"]) =>
-    active.filter((n) => n.phase === phase).length;
+  const queued = selected.filter((n) => n.phase === "queued").length;
+  const running = selected.filter((n) => n.phase === "running").length;
   async function submit(nodes?: string[]) {
     if (!data || busy) return;
     work(true);
@@ -173,7 +159,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
         say(
           "已排队 " +
             r.queued +
-            " 台，未升级、已有任务或冷却中的节点会跳过。缺少依赖的节点将按各自的维护策略准备工具。",
+            " 台，未升级、已有任务或冷却中的节点会跳过。队列有效期 10 分钟。",
         );
         await settings.refetch();
       } else {
@@ -241,19 +227,17 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
             天一次，保存后生效。升级后请检查网络观测中已有的完整检测，避免重复跑分。
           </p>
           <p>
-            HQ 会占用 CPU、内存和磁盘，并向第三方上传硬件报告和 Geekbench
-            跑分。上游报告上传使用
-            HTTP。仅在允许上传的节点启用。资源紧张时保留能完成的分项。部分实测不参与综合排行。
+            HQ 由完整执行器以 root 运行，会自动安装依赖，按需创建和清理临时
+            Swap，并向第三方提交硬件报告和 Geekbench 成绩。HQ 上游报告使用 HTTP
+            上传。请仅为允许这些操作的节点启用，避开业务高峰。
           </p>
           <details>
-            <summary>探测器与依赖</summary>
+            <summary>探测器与报告</summary>
             <p>
-              自动准备需要插件 1.35.0 和探测器 1.25.0 或以上版本。以普通账户运行
-              HQ。探测器 1.25.1 起按内存和现有 Swap 余量决定是否运行 Geekbench
-              5，余量不足时改用 HQ 的 Sysbench 单核与内存测试。fio 需 160 MiB
-              可用内存和 512 MiB 磁盘空间。精简系统建议同时安装 GNU
-              coreutils、util-linux、pciutils、dmidecode、smartmontools 和
-              lm-sensors。
+              需要探测器 1.26.0
+              或以上版本，并启用完整检测执行器（--enable-tcpquality-full）。请确保
+              bash 和 curl 可用。测试会占用
+              CPU、内存和磁盘。原始报告仅管理员可查看，公开设置只影响成绩和趋势。
             </p>
           </details>
           {!current ? (
@@ -332,16 +316,6 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   />
                   定时检测
                 </label>
-                {data.supportsPreparation && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!current.prepare}
-                      onChange={() => change({ prepare: !current.prepare })}
-                    />
-                    自动补齐 HQ 依赖
-                  </label>
-                )}
                 <button
                   onClick={() => {
                     update({ plans: c.plans.filter((p) => p !== current) });
@@ -358,19 +332,6 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   timezones={data.zones}
                   onChange={(timing) => change({ timing })}
                 />
-              )}
-              {!data.supportsPreparation ? (
-                <p>自动准备依赖需要插件 1.35.0 或以上版本。</p>
-              ) : (
-                current.prepare && (
-                  <p>
-                    已开启自动更新的节点可由管理员权限从系统软件源安装缺失工具，并按需下载校验
-                    Geekbench 5。插件 1.35.1 和探测器 1.25.1
-                    起，运行时可提前启动维护，最多等 5
-                    分钟开始安装。旧版仍等待每小时维护。
-                    下方勾选「仅手动」可对该节点的全部 HQ 方案禁用自动安装。
-                  </p>
-                )
               )}
               <div className="pf-row">
                 <h3>参与节点 · 已选 {selected.length} 台</h3>
@@ -417,11 +378,9 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                   ))}
                 </div>
               )}
-              {!!active.length && (
+              {queued + running > 0 && (
                 <p role="status">
-                  准备中 {count("preparing")} 台 · 安装中 {count("installing")}{" "}
-                  台 · 排队中 {count("queued")} 台 · 检测中 {count("running")}{" "}
-                  台
+                  排队中 {queued} 台 · 检测中 {running} 台
                 </p>
               )}
               <div className="pf-scroll">
@@ -430,7 +389,6 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                     <tr>
                       <th>节点</th>
                       <th>状态</th>
-                      {data.supportsPreparation && <th>依赖维护</th>}
                       <th>最近一次 HQ 检测</th>
                       <th>操作</th>
                     </tr>
@@ -453,66 +411,7 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                             {n.name} {n.publicVisible ? "" : " · 私有"}
                           </label>
                         </td>
-                        <td>
-                          {status(n)}
-                          {n.phase === "preparing" && n.waitUntil && (
-                            <div>
-                              <small>
-                                最晚等到{" "}
-                                {new Date(n.waitUntil).toLocaleTimeString()}
-                                ，之后使用已有工具
-                              </small>
-                            </div>
-                          )}
-                          {["preparing", "installing"].includes(n.phase) &&
-                            !!n.missing?.length && (
-                              <div>
-                                <small>缺少 {n.missing.join("、")}</small>
-                              </div>
-                            )}
-                          {!!n.missing?.length && n.preparation && (
-                            <div>
-                              <small>
-                                {new Date(n.preparation.at).toLocaleString()} ·{" "}
-                                {n.preparation.message}
-                              </small>
-                            </div>
-                          )}
-                        </td>
-                        {data.supportsPreparation && (
-                          <td>
-                            <label>
-                              <input
-                                type="checkbox"
-                                checked={
-                                  c.manualTools?.includes(n.uuid) ?? false
-                                }
-                                onChange={() =>
-                                  update({
-                                    manualTools: toggle(
-                                      c.manualTools ?? [],
-                                      n.uuid,
-                                    ),
-                                  })
-                                }
-                              />
-                              仅手动
-                            </label>
-                            {!c.manualTools?.includes(n.uuid) &&
-                              c.enabled &&
-                              c.plans.some(
-                                (p) => p.enabled && p.prepare && contains(p, n),
-                              ) && (
-                                <small>
-                                  {!n.autoUpdate
-                                    ? "请开启自动更新"
-                                    : !n.canPrepare
-                                      ? "需探测器 1.25.0+"
-                                      : "自动准备"}
-                                </small>
-                              )}
-                          </td>
-                        )}
+                        <td>{status(n)}</td>
                         <td>
                           {n.last
                             ? new Date(n.last.at).toLocaleString() +
@@ -520,6 +419,12 @@ export default function PerformanceSettings({ visible }: { visible: boolean }) {
                               (n.last.diagnostic ||
                                 (n.last.state === "ok" ? "已完成" : "部分完成"))
                             : "—"}
+                          {n.last?.archived && (
+                            <Link to={hqPath(n.uuid) + "&report=" + n.last.id}>
+                              {" "}
+                              查看报告 ↗
+                            </Link>
+                          )}
                         </td>
                         <td>
                           <button

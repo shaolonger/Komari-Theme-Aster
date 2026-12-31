@@ -666,6 +666,22 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   await cdp.call("Page.navigate",{url:origin+"/instance/node-1?focus=performance&metric=hq-disk"});
   await waitFor(".hq-history");
   failGate(await cdp.value("document.querySelector('.hq-scores [aria-pressed=true]').textContent.includes('磁盘') && !document.querySelector('.pf-usage')"),"HQ details or legacy network removal failed");
+  failGate(await cdp.value("!performance.getEntriesByType('resource').some(r=>r.name.includes('/reports/round-1'))"),"Fetched a collapsed HQ report");
+  await click(".hq-reports button[aria-expanded=false]");
+  await waitUntil(cdp,"document.querySelector('.hq-archive img')?.naturalWidth>0",8000);
+  for (const [scheme,label] of [["dark","暗色"],["light","亮色"]]){
+    await chooseTheme(scheme,label);
+    for(const width of [390,1440]){
+      await metric(width);
+      await waitUntil(cdp,"document.querySelector('.hq-archive img')?.naturalWidth>0",8000);
+      failGate(await cdp.value("document.querySelector('.hq-reports').scrollWidth<=document.querySelector('.hq-reports').clientWidth+1"),"HQ report overflow "+scheme+" "+width);
+    }
+  }
+  await click(".hq-archive .pf-tools button:nth-child(2)");
+  await waitFor(".hq-archive pre");
+  failGate(await cdp.value("document.querySelector('.hq-archive pre').textContent.includes('HardwareQuality')"),"No terminal report");
+  await click(".hq-archive .pf-tools button:nth-child(3)");
+  failGate(await cdp.value("document.querySelector('.hq-archive pre').textContent.includes('Benchmark')"),"No HQ JSON");
   await cdp.call("Page.navigate",{url:origin+"/performance"});
   await waitFor(".pf-board .pf-score");
   failGate(await cdp.value("document.querySelector('.pf-board').textContent.includes('16,557')"),"HQ leaderboard missing");
@@ -675,6 +691,6 @@ export async function checkCrystal({ cdp, origin, waitUntil, failGate, setFixtur
   await click(".pf-settings .hq-plans button");
   await waitFor(".pf-settings input[type=time]");
   failGate(await cdp.value(`[...document.querySelectorAll(".hq-plans input")].some(i=>i.value==="30") && document.querySelector('.hq-plans').textContent.includes("运行 HQ") && !performance.getEntriesByType('resource').some(x=>x.name.includes('/v3/catalog'))`),"HQ scheduler is not standalone");
-  failGate(await cdp.value(`[...document.querySelectorAll('.hq-plans label')].some(l=>l.textContent.includes('自动补齐 HQ 依赖') && l.querySelector('input')?.checked) && document.querySelector('.hq-plans tbody').textContent.includes('仅手动')`),"HQ preparation controls missing");
+  failGate(await cdp.value(`document.querySelector('.hq-plans').textContent.includes("临时 Swap") && !document.querySelector('.hq-plans').textContent.includes("仅手动")`),"Native HQ setup missing");
   return { crystal: "light and dark palettes, fixed card width, per-node Ping bindings, city-independent routes, round meters and unified IP capability", layouts };
 }

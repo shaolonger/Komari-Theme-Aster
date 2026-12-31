@@ -8,14 +8,13 @@ const M = require("./native-model.js");
 const { createReference } = require("./spare-cores.js");
 const { hardwareStore } = require("./hardware.js");
 const OP = "hardware-quality";
-const HQ_TOOLS = ["bash", "curl", "jq", "bc", "sysbench", "fio", "geekbench5"];
+const CAPABILITY = "hq-native";
 const defaults = {
   enabled: false,
   display: false,
   expanded: false,
   publish: false,
   autoUpdate: true,
-  manualTools: [],
   plans: [],
 };
 function state(s) {
@@ -29,14 +28,6 @@ function config(input, inventory, previous = []) {
     c[k] = input[k] === true;
   if (!Array.isArray(input.plans) || input.plans.length > 64)
     throw new Error("请在新版性能观测中配置 HQ 方案，最多 64 个");
-  if (input.manualTools !== undefined) {
-    if (
-      !Array.isArray(input.manualTools) ||
-      input.manualTools.some((id) => typeof id !== "string" || !UUID.test(id))
-    )
-      throw new Error("无效的手动维护节点");
-    c.manualTools = [...new Set(input.manualTools)];
-  }
   const ids = new Set();
   for (const plan of input.plans) {
     const { name, mode, timing, clients, groups, timeoutMinutes } = plan;
@@ -77,7 +68,6 @@ function config(input, inventory, previous = []) {
       mode,
       timeoutMinutes,
       enabled: plan.enabled === true,
-      prepare: plan.prepare === true,
       scheduled: plan.scheduled === true,
       clients: [...new Set(clients)],
       groups: [...new Set(groups)],
@@ -122,124 +112,47 @@ function createPerformance(ctx, { route, save }) {
     const lease = w.role === "node" && state(s).tasks[w.id]?.lease;
     return lease?.until > Date.now() ? lease : null;
   }
-  function checkHQ(s, w) {
-    const c = state(s).config;
-    if (w.role !== "node" || !c.enabled) return false;
-    const n = s.inventory.find((v) => v.uuid === w.id);
-    return !!n && c.plans.some((plan) => plan.enabled && applies(plan, n));
-  }
-  function prepareHQ(s, w) {
-    if (w.role !== "node" || !s.updatePolicies?.[w.key]?.enabled) return false;
-    const { config: c } = state(s),
-      worker = s.workers[w.key];
-    if (
-      !c.enabled ||
-      c.manualTools?.includes(w.id) ||
-      !worker?.features?.includes("hq-prepare") ||
-      !HQ_TOOLS.some((t) => !worker.tools?.includes(t))
-    )
-      return false;
-    const n = s.inventory.find((v) => v.uuid === w.id);
-    return !!n && c.plans.some((p) => p.enabled && p.prepare && applies(p, n));
-  }
-  function prepared(s, w, message) {
-    const t = state(s).tasks[w.id];
-    if (t && w.role === "node")
-      t.preparation = { at: Date.now(), message: M.text(message, 200) };
-  }
-  // Pre-1.35.1 queued tasks persisted only their 75-minute deadline.
-  const requestedAt = (q) => q.requestedAt ?? q.waitUntil - 75 * 60000;
-  function waiting(s, id, now) {
-    const t = state(s).tasks[id],
-      at = t?.preparation?.at;
-    // A previous attempt (including an old runner's refusal) cannot satisfy
-    // a fresh request. Give the worker a heartbeat to verify new tools.
-    if (s.workers["node:" + id]?.features?.includes("hq-wakeup"))
-      return (
-        prepareHQ(s, { key: "node:" + id, id, role: "node" }) &&
-        (!at ||
-          !t.manual ||
-          t.manual.until <= now ||
-          at < requestedAt(t.manual) ||
-          now - at < 45000)
-      );
-    return (
-      prepareHQ(s, { key: "node:" + id, id, role: "node" }) &&
-      (!at || now - at > 3600000 || now - at < 45000)
-    );
-  }
-  function enqueue(s, id, planId, now) {
-    const fast = s.workers["node:" + id]?.features?.includes("hq-wakeup");
-    const waitUntil = waiting(s, id, now) ? now + (fast ? 5 : 75) * 60000 : now;
-    return { planId, requestedAt: now, waitUntil, until: waitUntil + 600000 };
-  }
-  function wakeHQ(s, w) {
-    if (w.role !== "node") return false;
-    const t = state(s).tasks[w.id],
-      now = Date.now();
-    return (
-      t?.manual?.waitUntil > now &&
-      (!t.preparation || t.preparation.at < requestedAt(t.manual)) &&
-      !(s.maintenance?.[w.key]?.until > now) &&
-      prepareHQ(s, w)
-    );
-  }
   function settings(s) {
     const { config, tasks, revision } = state(s),
       now = Date.now();
     return {
       source: OP,
       revision,
-      supportsPreparation: true,
+      nativeHQ: true,
       config,
       zones: M.TIMEZONES,
       reference: reference.info(),
       nodes: s.inventory.map((n) => {
         const w = s.workers["node:" + n.uuid],
-          t = tasks[n.uuid],
-          maintenance = s.maintenance?.["node:" + n.uuid],
-          preparing = maintenance?.prepareHQ && maintenance.until > now,
-          queued = t?.manual?.until > now,
-          pending =
-            queued && now < t.manual.waitUntil && waiting(s, n.uuid, now);
+          t = tasks[n.uuid];
         return {
           uuid: n.uuid,
           name: n.name,
           group: n.group,
           publicVisible: n.publicVisible,
-          ready: w?.features?.includes(OP) === true,
-          autoUpdate: s.updatePolicies?.["node:" + n.uuid]?.enabled === true,
-          canPrepare: w?.features?.includes("hq-prepare") === true,
-          preparation: t?.preparation,
-          waitUntil: pending ? t.manual.waitUntil : undefined,
-          fastPreparation: w?.features?.includes("hq-wakeup") === true,
-          maintenance:
-            queued &&
-            s.updates?.["node:" + n.uuid]?.state === "waiting" &&
-            Date.parse(s.updates["node:" + n.uuid].at) >= requestedAt(t.manual)
-              ? s.updates["node:" + n.uuid].message
-              : undefined,
-          missing: HQ_TOOLS.filter((tool) => !w?.tools?.includes(tool)),
+          ready: w?.features?.includes(CAPABILITY) === true,
           online: !!w && now - w.seenAt < 90000,
           phase:
             t?.lease?.until > now
               ? "running"
-              : preparing
-                ? "installing"
-                : pending
-                  ? "preparing"
-                  : queued
-                    ? "queued"
-                    : "idle",
+              : t?.manual?.until > now
+                ? "queued"
+                : "idle",
           last:
-            t?.manual && !queued && !preparing
+            t?.manual && t.manual.until <= now
               ? {
                   at: t.manual.until,
                   state: "failed",
                   diagnostic:
-                    "队列已超时，探测器未领取任务，请检查在线状态及占用情况",
+                    "手动任务排队超时，请检查探测器是否在线或正在执行其他任务",
                 }
-              : t?.last,
+              : t?.lease && t.lease.until <= now
+                ? {
+                    at: t.lease.until,
+                    state: "failed",
+                    diagnostic: "HQ 超时，未收到执行器报告",
+                  }
+                : t?.last,
           nextAt:
             t?.due && Object.keys(t.due).length
               ? Math.min(...Object.values(t.due))
@@ -284,7 +197,6 @@ function createPerformance(ctx, { route, save }) {
         due,
         last: t?.last,
         cooldown: t?.cooldown,
-        preparation: t?.preparation,
         manual: plans.some((p) => enabled(p) && p.id === t?.manual?.planId)
           ? t.manual
           : undefined,
@@ -313,11 +225,11 @@ function createPerformance(ctx, { route, save }) {
     const now = Date.now();
     let queued = 0;
     for (const id of new Set(nodes)) {
-      if (!s.workers["node:" + id]?.features?.includes(OP)) continue;
+      if (!s.workers["node:" + id]?.features?.includes(CAPABILITY)) continue;
       const t = (p.tasks[id] ||= { due: {} });
       if (t.lease?.until > now || t.manual?.until > now || t.cooldown > now)
         continue;
-      t.manual = enqueue(s, id, planId, now);
+      t.manual = { planId, until: now + 600000 };
       queued++;
     }
     if (queued) save(s);
@@ -330,7 +242,7 @@ function createPerformance(ctx, { route, save }) {
     if (
       w.role !== "node" ||
       !c.enabled ||
-      !s.workers[w.key]?.features?.includes(OP) ||
+      !s.workers[w.key]?.features?.includes(CAPABILITY) ||
       active(s, w)
     )
       return null;
@@ -354,19 +266,6 @@ function createPerformance(ctx, { route, save }) {
       }
     }
     if (!chosen) {
-      if (changed) save(s);
-      return null;
-    }
-    // Keep the due run while the updater is preparing this node.
-    // Bound the wait even if another identity blocks host maintenance.
-    if (
-      waiting(s, w.id, now) &&
-      (!t.manual || t.manual.until <= now || now < t.manual.waitUntil)
-    ) {
-      if (!t.manual || t.manual.until <= now) {
-        t.manual = enqueue(s, w.id, chosen.id, now);
-        changed = true;
-      }
       if (changed) save(s);
       return null;
     }
@@ -403,6 +302,7 @@ function createPerformance(ctx, { route, save }) {
     t.last = {
       id: lease.id,
       at: Date.now(),
+      archived: true,
       state: ok ? data.state : "failed",
       diagnostic:
         typeof data.diagnostic === "string"
@@ -415,12 +315,25 @@ function createPerformance(ctx, { route, save }) {
     save(s);
     return ctx.respond(res, 200, { ok: true });
   }
+  route("GET", "/performance/:id/reports/:task", true, (req, res, s) => {
+    const [id, , task] = String(req.url).split("?")[0].split("/").slice(-3);
+    const report =
+      UUID.test(id) &&
+      UUID.test(task) &&
+      s.inventory.some((n) => n.uuid === id) &&
+      hardware.report(id, task);
+    if (!report) return ctx.respond(res, 404, { error: "报告不存在或已过期" });
+    ctx.respond(res, 200, report);
+  });
   for (const admin of [true, false]) {
     const base = admin ? "/performance" : "/public/performance";
     route("GET", base, admin, (_req, res, s) => {
       const nodes = {};
       for (const n of scope(s, admin))
-        nodes[n.uuid] = { hq: hardware.latest(n.uuid) };
+        nodes[n.uuid] = {
+          hq: hardware.latest(n.uuid),
+          ...(admin ? { reportId: hardware.reportId(n.uuid) } : {}),
+        };
       ctx.respond(res, 200, { source: OP, nodes });
     });
     route("GET", base + "/:id/history", admin, (req, res, s) => {
@@ -430,6 +343,7 @@ function createPerformance(ctx, { route, save }) {
       ctx.respond(res, 200, {
         source: OP,
         hq: hardware.history(id, admin),
+        ...(admin ? { reports: hardware.reports(id) } : {}),
         reference: reference.current().model(n.cpuModel),
       });
     });
@@ -440,16 +354,6 @@ function createPerformance(ctx, { route, save }) {
       ctx.respond(res, 200, { ...ref.stats(), items: ref.models });
     });
   }
-  return {
-    claim,
-    active,
-    complete,
-    home,
-    refresh,
-    checkHQ,
-    wakeHQ,
-    prepareHQ,
-    prepared,
-  };
+  return { claim, active, complete, home, refresh };
 }
 module.exports = { createPerformance, config, defaults };

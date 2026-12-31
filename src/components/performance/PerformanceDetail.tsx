@@ -1,4 +1,5 @@
-import { Link } from "react-router-dom";
+import { HQReports } from "./HQReports";
+import { Link, useSearchParams } from "react-router-dom";
 import { useNodeMeta } from "@/hooks/useNode";
 import { useAuth } from "@/hooks/useAuth";
 import { useHistory } from "./api";
@@ -12,6 +13,7 @@ export default function PerformanceDetail({
   uuid: string;
   initial: string | null;
 }) {
+  const [params] = useSearchParams();
   const model = useNodeMeta(uuid)?.cpu_name;
   const admin = useAuth().data?.logged_in === true;
   const history = useHistory(uuid);
@@ -39,6 +41,14 @@ export default function PerformanceDetail({
           </Link>
         )}
       </div>
+      {admin && !!history.data?.reports?.length && (
+        <HQReports
+          key={uuid}
+          uuid={uuid}
+          reports={history.data.reports}
+          initial={params.get("report")}
+        />
+      )}
       {rows?.length ? (
         <HardwareDetail
           key={uuid}

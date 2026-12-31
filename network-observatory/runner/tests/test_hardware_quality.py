@@ -1,9 +1,10 @@
+import base64
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import native
@@ -37,54 +38,67 @@ class HardwareQualityTests(unittest.TestCase):
     def test_fixed_operation(self):
         for opts in ({**OPTIONS, 'script':'untrusted'}, {**OPTIONS,'mode':'fast'}, {**OPTIONS,'timeoutMinutes':5}):
             with self.assertRaises(ValueError):
-                native.hardware_quality(opts, '.')
+                native.validate_hq_options(opts)
 
-    def test_capacity_guards(self):
-        with patch.object(native, 'download') as downloader, patch.object(native, 'performance_capacity') as capacity:
-            for limits in [(128, 100, 1), (1024, 80, 2)]:
-                capacity.return_value = limits
-                with self.assertRaisesRegex(ValueError,'内存'):
-                    native.hardware_quality(OPTIONS, '.')
-            capacity.return_value = (2048, 1800, 2)
-            with patch.object(native.os, 'getloadavg', return_value=(100000, 0, 0)):
-                with self.assertRaisesRegex(ValueError, '负载'):
-                    native.hardware_quality(OPTIONS, '.')
-            with patch.object(native.os, 'getloadavg', return_value=(0, 0, 0)), patch.object(native.shutil, 'disk_usage', return_value=Mock(free=1024)):
-                with self.assertRaisesRegex(ValueError, '空间'):
-                    native.hardware_quality(OPTIONS, '.')
-            downloader.assert_not_called()
-
-    @patch.object(native, 'performance_capacity', return_value=(2048, 1500, 1))
-    @patch.object(native.os, 'getloadavg', return_value=(0, 0, 0))
-    @patch.object(native.shutil, 'disk_usage', return_value=Mock(free=2**32))
-    @patch.object(native.shutil, 'which', return_value='available')
-    @patch.object(native, 'hq_tool_works', lambda *_:True)
-    def test_invocation_and_integrity(self, which, disk, load, capacity):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(native, 'download', return_value=False) as download, patch.object(native.subprocess, 'Popen') as launch:
+    def test_invocation_and_integrity(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native, 'download', return_value=False) as download:
             with self.assertRaisesRegex(ValueError, 'SHA-256'):
-                native.hardware_quality(OPTIONS,tmp)
+                native.hardware_quality(OPTIONS, tmp, lambda: False)
             self.assertEqual(download.call_args.args[0], native.HQ_SCRIPT)
-            launch.assert_not_called()
-            download.return_value = True
-            def fake(cmd, **kw):
-                self.assertNotIn('NQENV',kw['env'])
-                self.assertIn('-n',cmd)
-                self.assertIn('-V',cmd)
-                self.assertNotIn('-y',cmd)
-                self.assertIn('hardware.sh', ' '.join(cmd))
-                dest = Path(cmd[cmd.index('-o')+1])
-                dest.write_text(json.dumps({'Benchmark': {'total': 5, 'cpu': 5}}))
-                return Mock(returncode=0,poll=lambda:0)
-            launch.side_effect=fake
-            result=native.hardware_quality({**OPTIONS,'mode':'deep'},tmp)
-            self.assertEqual(result['state'],'partial')
-            self.assertEqual(result['report']['Benchmark']['total'],5)
-            self.assertEqual(list(Path(tmp).iterdir()),[])
-            which.return_value=None
-            with self.assertRaisesRegex(ValueError,'依赖'):
-                native.hardware_quality(OPTIONS,tmp)
-            self.assertEqual(launch.call_count,1)
+            with self.assertRaisesRegex(ValueError, '取消'):
+                native.hardware_quality(OPTIONS, tmp, lambda: True)
+            self.assertEqual(download.call_count, 1)
 
+    def test_native_invocation_in_full_helper(self):
+        import tcpquality_helper
+        import time
+        import uuid
+        raw = {'Benchmark': {'total': 301, 'cpu': 1, 'memory': 100, 'disk': 200,
+                             'cpu_pct': 0, 'memory_pct': 3, 'disk_pct': 4, 'total_pct': 5}}
+        def fixture(spec, script, env):
+            self.assertEqual(spec, native.HQ_SCRIPT)
+            self.assertNotIn('NQENV', env)
+            script.write_text("""set -eu
+[[ "$1" == -y && "$2" == -d && "$3" -ef "$PWD" && "$4" == -o ]] || exit 1
+[[ $# == 5 || ( $# == 6 && "$6" == -V ) ]] || exit 1
+echo '%s' > "$5"
+printf '\\033[32mHQ\\033[0m\\nhttps://Report.Check.Place/hardware/abc.svg\\n'
+""" % json.dumps(raw))
+            return True
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native, 'download', side_effect=fixture), \
+                patch.object(native, 'performance_capacity', side_effect=AssertionError), \
+                patch.object(native, 'execute', return_value=(1, '', '')):
+            manager = tcpquality_helper.Manager(Path(tmp) / 'state')
+            self.assertIn('hardware-quality', manager.request({'action': 'capabilities'})['operations'])
+            for mode in ('standard', 'deep'):
+                request = dict(id=str(uuid.uuid4()), nodeUuid=str(uuid.uuid4()), kind='hardware-quality')
+                with self.assertRaises(ValueError):
+                    manager.request(dict(request, action='start', options=dict(OPTIONS, script='/tmp/evil')))
+                manager.request(dict(request, action='start', options=dict(OPTIONS, mode=mode)))
+                for _ in range(100):
+                    status = manager.request(dict(request, action='status'))
+                    if status['state'] == 'complete':
+                        break
+                    time.sleep(.05)
+                data = status['data']
+                self.assertEqual(data['state'], 'ok', data)
+                self.assertEqual(data['report']['Benchmark'], raw['Benchmark'])
+                self.assertEqual(json.loads(data['rawJson']), raw)
+                self.assertEqual(data['reportUrl'], 'https://Report.Check.Place/hardware/abc.svg')
+                self.assertNotIn('\x1b', data['cleanLog'])
 
-if __name__ == '__main__':
-    unittest.main()
+    def test_animated_progress_is_not_part_of_the_report(self):
+        header = '+' * 80 + '\n    硬件质量体检报告'
+        archive = native.hq_archive('progress 90%\r' + header + '\r\nCPU', None, {})
+        self.assertEqual(archive['cleanLog'], header + '\nCPU')
+
+    def test_private_svg_snapshot_removes_xml_control_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "report.svg").write_bytes(b'<svg>GB5\x08</svg>')
+            with patch.object(native, "execute", return_value=(0, "", "")) as curl:
+                self.assertNotIn("snapshot", native.hq_archive("https://report.check.place.evil/a.svg",directory,{}))
+                curl.assert_not_called()
+                report = native.hq_archive("https://Report.Check.Place/hardware/abc.svg",directory,{})
+                self.assertEqual(base64.b64decode(report["snapshot"]), b'<svg>GB5</svg>')
+                curl.assert_called_once()

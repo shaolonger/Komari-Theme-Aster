@@ -177,9 +177,7 @@ start_pre
                 self.assertEqual((state / "update-minute").stat().st_mode & 0o777, 0o600)
                 cron = (config / "cron/root").read_text().splitlines()
                 self.assertEqual(cron[0], minute + " * * * * /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py auto")
-                self.assertEqual(len(cron), 2)
-                self.assertIn("prepare-hq", cron[1])
-                self.assertIn(".hq-request", cron[1])
+                self.assertEqual(len(cron), 1)
                 self.assertEqual([p.name for p in (config / "cron").iterdir()], ["root"])
 
 

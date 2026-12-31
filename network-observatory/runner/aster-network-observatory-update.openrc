@@ -39,7 +39,6 @@ start_pre() {
       ;;
   esac
   printf '%s\n' "$minute * * * * /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py auto" > /etc/aster-network-observatory/cron/root
-  printf '%s\n' '* * * * * for flag in /var/lib/aster-network-observatory/node-*/.hq-request; do if [ -f "$flag" ] && find "$flag" -maxdepth 0 -type f -mmin -2 2>/dev/null | grep -q .; then /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py prepare-hq; break; fi; done' >> /etc/aster-network-observatory/cron/root
   chmod 0600 /etc/aster-network-observatory/cron/root
   /usr/bin/python3 -B /usr/local/libexec/aster-network-observatory/updater.py recover
 }

@@ -48,8 +48,8 @@ export function AgentFleet({
         : features.includes("report-v3")
           ? "网络报告"
           : "—";
-    const performance = features.includes("hardware-quality") ? "HardwareQuality" : "—";
-    const tools = w?.tools.filter(t=>["sysbench","fio","geekbench5"].includes(t)).join(" · ");
+    const performance = features.includes("hq-native") ? "HardwareQuality" : "—";
+    const tools = features.includes("hq-native") ? "HQ 按需安装依赖" : "需升级并启用完整执行器";
     return { n, w, status, network, performance, tools, online };
   });
   const visible = rows.filter(
@@ -129,7 +129,7 @@ export function AgentFleet({
               <th>状态</th>
               <th>版本</th>
               <th>网络观测</th>
-              <th>性能观测 / 已发现工具</th>
+              <th>性能观测 / 执行器</th>
               <th>自动更新</th>
             </tr>
           </thead>

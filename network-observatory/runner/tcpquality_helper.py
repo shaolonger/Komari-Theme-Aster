@@ -139,11 +139,15 @@ class Manager:
         existing = self._read(directory) or {}
         kind = existing.get('kind', 'tcpquality-full')
         try:
-            if kind == 'nodequality-full':
-                import nodequality_full as runner
+            if kind == 'hardware-quality':
+                import native
+                result = native.hardware_quality(options, directory, cancelled=event.is_set)
             else:
-                runner = tcpquality_full
-            result = runner.run(options, directory / 'artifacts', cancelled=event.is_set)
+                if kind == 'nodequality-full':
+                    import nodequality_full as runner
+                else:
+                    runner = tcpquality_full
+                result = runner.run(options, directory / 'artifacts', cancelled=event.is_set)
         except Exception as error:
             result = {'kind': kind, 'state': 'failed', 'diagnostic': str(error)[:1000],
                       'profile': options.get('profile', 'AUTO'), 'exitCode': None, 'cleanLog': '',
@@ -167,9 +171,9 @@ class Manager:
             if action == 'capabilities':
                 try:
                     import nodequality_full  # noqa: F401
-                    return {'operations': ['tcpquality-full', 'nodequality-full']}
+                    return {'operations': ['tcpquality-full', 'nodequality-full', 'hardware-quality']}
                 except ImportError:
-                    return {'operations': ['tcpquality-full']}
+                    return {'operations': ['tcpquality-full', 'hardware-quality']}
             if action == 'list':
                 tasks = []
                 for task_id in list(self.pending):
@@ -194,6 +198,9 @@ class Manager:
                     if profile not in ('AUTO', 'FULL', 'LOWMEM') or type(minutes) is not int or not 30 <= minutes <= 150:
                         raise ValueError('无效运行档位或超时')
                     options = {'profile': profile, 'timeoutMinutes': minutes}
+                elif kind == 'hardware-quality':
+                    import native
+                    native.validate_hq_options(options)
                 elif kind == 'nodequality-full':
                     try:
                         import nodequality_full
@@ -216,7 +223,7 @@ class Manager:
                         raise ValueError('任务 ID 已用于不同参数')
                     return {'state': task['state']}
                 if self.events:
-                    raise ValueError('另一项完整网络测试正在运行')
+                    raise ValueError('另一项完整测试正在运行')
                 directory.mkdir(mode=0o700)
                 task = {'id': task_id, 'nodeUuid': node, 'kind': kind, 'options': options, 'state': 'running',
                         'startedAt': tcpquality_full.timestamp(), 'acknowledged': False}
@@ -250,6 +257,9 @@ class Manager:
                 if not task.get('reportPending') and not (data.get('kind') == 'nodequality-full' and not data.get('reportUrl')) and not data.get('logTruncated') and not data.get('csvTruncated') and not data.get('sectionsTruncated'):
                     data['cleanLog'] = ''
                     data['csv'] = ''
+                    if data.get('kind') == 'hardware-quality':
+                        for key in ('snapshot', 'rawJson', 'report'):
+                            data.pop(key, None)
                     if 'sections' in data:
                         data['sections'] = {}
                     atomic_json(directory / 'task.json', task)

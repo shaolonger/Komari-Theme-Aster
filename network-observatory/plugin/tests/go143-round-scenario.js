@@ -7,7 +7,7 @@ async function runRoundScenario() {
   const node = "c388e74d-a922-4ae1-bd10-1fb30e2e53de";
   const perf = require("./src/performance.js");
   const routes = new Map(), worker = {role:"node",key:"node:"+node,id:node};
-  const state = {inventory:[{uuid:node}],workers:{[worker.key]:{features:["hardware-quality"]}}};
+  const state = {inventory:[{uuid:node}],workers:{[worker.key]:{features:["hq-native"]}}};
   const measurements = perf.createPerformance({storageDir:__storageDir__,isMissingFile,
     readBody:req=>req.body,respond:(res,status,body)=>Object.assign(res,{status,body})},
     {route:(method,path,admin,fn)=>routes.set(method+" "+path,fn),auth:()=>worker,save:()=>{}});
@@ -26,9 +26,12 @@ async function runRoundScenario() {
   request("POST /performance/run",{nodes:[node],planId:settings.config.plans[0].id,revision:1});
   const task=measurements.claim(state,worker);
   if(task.operation!=="hardware-quality")throw new Error("Expected HQ");
-  measurements.complete(state,worker,{id:task.id,data:{state:"ok",kind:"hardware-quality",report:{Benchmark:{total:30,cpu:30}}}},{});
+  measurements.complete(state,worker,{id:task.id,data:{state:"ok",kind:"hardware-quality",cleanLog:"raw test",report:{Benchmark:{total:30,cpu:30}}}},{});
   if(request("GET /performance").nodes[node].hq.scores.total!==30)throw new Error("HQ score mismatch");
-  console.log("Official Komari runtime: standalone HQ dispatch and summary passed");
+  const response={};
+  routes.get("GET /performance/:id/reports/:task")({url:"/performance/"+node+"/reports/"+task.id},response,state);
+  if(response.body.cleanLog!=="raw test")throw new Error("HQ archive mismatch");
+  console.log("Official Komari runtime: standalone HQ dispatch, archive and summary passed");
   const homeRoutes = require("./src/home-routes.js").homeRouteStore(__storageDir__, isMissingFile, () => now);
   homeRoutes.observe({nodeUuid:node,operation:"route",direction:"VPS→大陆",options:{family:"4",protocol:"tcp"},source:{carrier:"移动",city:"上海"},target:"8.8.8.8",completedAt:new Date(now).toISOString(),data:{kind:"route",state:"ok",complete:true,hops:[{asn:"AS58807"}]}});
   const projected = homeRoutes.summary([node]);

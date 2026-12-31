@@ -306,3 +306,48 @@
 .pf .hq-plans td:last-child {
   min-width: 94px;
 }
+
+.pf .hq-reports,
+.pf .hq-archive {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.pf .hq-reports :is(.pf-tools, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+.pf .hq-snapshot {
+  overflow: auto;
+  border-radius: 12px;
+}
+.pf .hq-snapshot button[aria-pressed] {
+  display: block;
+  width: min(100%, 1080px);
+  margin: auto;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.pf .hq-snapshot button[aria-pressed="true"] {
+  width: max(140%, 1120px);
+  cursor: zoom-out;
+}
+.pf .hq-snapshot img {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+}
+.pf .hq-archive pre {
+  margin: 0;
+  padding: 16px;
+  max-height: 70vh;
+  overflow: auto;
+  border: 1px solid var(--pf-rule);
+  background: var(--pf-soft);
+  border-radius: 10px;
+  font: 13px/1.65 ui-monospace, monospace;
+}
