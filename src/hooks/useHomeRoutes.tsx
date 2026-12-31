@@ -9,10 +9,10 @@ const CardChecksController = lazy(() => import("./CardChecksController"));
 interface HomeRoutesState { data?: HomeRoutes; speeds?: HomeSpeeds; isPending: boolean; isError: boolean; displayTimeZone: string }
 const Context = createContext<HomeRoutesState>({ isPending: false, isError: false, displayTimeZone: "system" });
 export function HomeRoutesProvider({ children }: { children: ReactNode }) {
-  const { data: me } = useAuth();
+  const { data: me, isPending: authPending } = useAuth();
   const admin = me?.logged_in === true;
-  const routes = useQuery({ queryKey: ["home-carrier-routes", admin], queryFn: ({ signal }) => getHomeRoutes({ signal }, admin), staleTime: 60_000, retry: false, refetchOnWindowFocus: false, refetchInterval: query => query.state.data?.available ? 60_000 : false });
-  const { data: speeds } = useQuery({ queryKey: ["home-carrier-speeds", admin], queryFn: async ({ signal }) => (await import("@/services/homeSpeeds")).getHomeSpeeds({ signal }, admin), staleTime: 60_000, retry: false, refetchOnWindowFocus: false, refetchInterval: query => query.state.data?.backfillPending ? 5000 : query.state.data?.available ? 60_000 : false });
+  const routes = useQuery({ enabled: !authPending, queryKey: ["home-carrier-routes", admin], queryFn: ({ signal }) => getHomeRoutes({ signal }, admin), staleTime: 60_000, retry: false, refetchOnWindowFocus: false, refetchInterval: query => query.state.data?.available ? 60_000 : false });
+  const { data: speeds } = useQuery({ enabled: !authPending, queryKey: ["home-carrier-speeds", admin], queryFn: async ({ signal }) => (await import("@/services/homeSpeeds")).getHomeSpeeds({ signal }, admin), staleTime: 60_000, retry: false, refetchOnWindowFocus: false, refetchInterval: query => query.state.data?.backfillPending ? 5000 : query.state.data?.available ? 60_000 : false });
   const { displayTimeZone } = useThemeSettings();
   const { data, isPending, isError } = routes;
   const value = useMemo(() => ({ data, speeds, isPending, isError, displayTimeZone }), [data, speeds, isPending, isError, displayTimeZone]);

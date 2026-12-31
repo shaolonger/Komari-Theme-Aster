@@ -1,82 +1,22 @@
-import { lazy, Suspense } from "react";
-import { Link, Navigate, useSearchParams } from "react-router-dom";
+import { useLayoutEffect, useRef } from "react";
 import { Lock } from "lucide-react";
 import { HomeRoutesProvider } from "@/hooks/useHomeRoutes";
 import { NodeGrid } from "@/components/node/NodeGrid";
-import { Spinner } from "@/components/ui/Spinner";
 import { useAuth } from "@/hooks/useAuth";
 import { usePublicConfig } from "@/hooks/usePublicConfig";
 
-const ThemeManage = lazy(() =>
-  import("@/pages/ThemeManage").then((module) => ({ default: module.ThemeManage })),
-);
-
-export function Home() {
-  const [searchParams] = useSearchParams();
-  const {
-    data: me,
-    isPending: authPending,
-    isFetching: authFetching,
-    error: authError,
-    refetch: refetchAuth,
-  } = useAuth();
+export default function Home({ search, alerts }: { search: string; alerts: HTMLElement | null }) {
+  const { data: me, isPending: authPending } = useAuth();
   const { data: publicConfig } = usePublicConfig();
-  const isThemeManageView = searchParams.get("view") === "theme-manage";
-
-  if (isThemeManageView) {
-    if (me?.logged_in) {
-      return (
-        <Suspense
-          fallback={
-            <div className="flex min-h-[60vh] items-center justify-center">
-              <Spinner size={24} />
-            </div>
-          }
-        >
-          <ThemeManage />
-        </Suspense>
-      );
-    }
-
-    if (authPending || (!me && authFetching)) {
-      return (
-        <div className="flex min-h-[60vh] items-center justify-center">
-          <Spinner size={24} />
-        </div>
-      );
-    }
-
-    if (authError) {
-      return (
-        <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 text-center">
-          <div className="space-y-2">
-            <div className="text-[15px] font-semibold text-[var(--text-primary)]">
-              无法确认当前登录状态
-            </div>
-            <p className="max-w-[32rem] text-[13px] text-[var(--text-secondary)]">
-              {authError instanceof Error ? authError.message : "请稍后重试。"}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                void refetchAuth();
-              }}
-              className="control-button px-4 py-2 text-[13px] font-medium"
-            >
-              重试
-            </button>
-            <Link to="/" className="control-button px-4 py-2 text-[13px] font-medium">
-              返回首页
-            </Link>
-          </div>
-        </div>
-      );
-    }
-
-    return <Navigate to="/" replace />;
-  }
+  // Activity disconnects layout effects while hidden. Restore after the grid
+  // has its real height again, before the browser paints the returning page.
+  const position = useRef(0);
+  useLayoutEffect(() => {
+    const remember = () => { position.current = window.scrollY; };
+    window.scrollTo({ top: position.current, behavior: "instant" });
+    window.addEventListener("scroll", remember, { passive: true });
+    return () => window.removeEventListener("scroll", remember);
+  }, []);
 
   // 私有站点拦截页。后端把 /api/public、/api/me 加进白名单（web/api/Auth.go
   // publicPaths），就是为了让前端能识别这个状态并提示登录,而不是让每个节点请求
@@ -92,7 +32,7 @@ export function Home() {
 
   return (
     <div className="py-2">
-      <HomeRoutesProvider><NodeGrid /></HomeRoutesProvider>
+      <HomeRoutesProvider><NodeGrid search={search} alerts={alerts} /></HomeRoutesProvider>
     </div>
   );
 }

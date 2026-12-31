@@ -1,3 +1,4 @@
+import { HomeLink } from "@/components/shell/HomeLink";
 import { matchesNodeSearch } from "@/utils/nodeSearch";
 import { NetworkSettingsPanel } from "@/components/network/NetworkSettingsPanel";
 import { HomepagePreview } from "@/components/settings/HomepagePreview";
@@ -22,7 +23,7 @@ import { AppearanceEditor, DeviceLayoutEditor } from "@/components/settings/Appe
 import { settingsSyncAction } from "@/utils/settingsSync";
 import { NodeScopeEditor, FacetScopeEditor } from "@/components/settings/ViewScopeEditor";
 import { useEffect, useMemo, useState } from "react";
-import { Link, Navigate, useBlocker } from "react-router-dom";
+import { Navigate, useBlocker } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -796,10 +797,10 @@ export function ThemeManage() {
   return (
     <SettingsStudio dirty={isDirty}>
       <div className="aster-studio-savebar">
-        <Link to="/" className="instance-page-back">
+        <HomeLink className="instance-page-back">
           <ArrowLeft size={14} />
           返回首页
-        </Link>
+        </HomeLink>
         <div className="studio-save-actions">
           <button
             type="button"

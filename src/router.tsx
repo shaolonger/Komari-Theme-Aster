@@ -4,9 +4,7 @@ import { Spinner } from "@/components/ui/Spinner";
 import { AppShell } from "@/components/shell/AppShell";
 import { RouteErrorFallback } from "@/components/shell/ErrorBoundary";
 
-const Home = lazy(() =>
-  import("@/pages/Home").then((m) => ({ default: m.Home })),
-);
+const StudioRoute = lazy(() => import("@/pages/StudioRoute"));
 const Ranking = lazy(() => import("@/components/performance/Ranking"));
 const Instance = lazy(() =>
   import("@/pages/Instance").then((m) => ({ default: m.Instance })),
@@ -46,7 +44,7 @@ export const router = createBrowserRouter([
     children: [
       {
         index: true,
-        element: loading(<Home />),
+        element: loading(<StudioRoute />),
       },
       {path:"performance",element:loading(<Ranking />)},
       {

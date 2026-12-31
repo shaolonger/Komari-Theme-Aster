@@ -1,3 +1,4 @@
+import { HomeLink } from "@/components/shell/HomeLink";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -67,7 +68,7 @@ export default function Ranking() {
           <h1>性能天梯</h1>
         </div>
         <div className="pf-tools">
-          <Link to="/">首页</Link>
+          <HomeLink>首页</HomeLink>
           {admin && (
             <Link to="/?view=theme-manage&section=performance">
               性能观测设置

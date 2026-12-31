@@ -1,3 +1,4 @@
+import { checkWorkspace } from "./workspace-browser-gates.mjs";
 import { checkAurora } from "./aurora-browser-gates.mjs";
 import { auroraNames, auroraNodes, auroraStatus, auroraStats, auroraSeries, auroraRoutes, auroraSpeeds } from "./aurora-fixture.mjs";
 import { checkCupertinoDense } from "./cupertino-dense-browser-gates.mjs";
@@ -1057,7 +1058,8 @@ function assertOfficialRequestProfile(run, nodes) {
 }
 
 const results = [];
-const denseOnly = process.env.BROWSER_DENSE_ONLY === "1";
+const workspaceOnly = process.env.BROWSER_WORKSPACE_ONLY === "1";
+const denseOnly = workspaceOnly || process.env.BROWSER_DENSE_ONLY === "1";
 let cdp;
 const largeScaleBudgetMs = process.env.CI === "true" ? 16_000 : 12_000;
 try {
@@ -2237,7 +2239,7 @@ try {
     savedUiSettings = {defaultAppearance:'aurora',showHomeOverview:true,showCostSummary:true};
     results.push(await checkAurora({cdp,origin:`http://127.0.0.1:${address.port}`,waitUntil,failGate,captureScreenshot,count: key => requestCounts.get(activeFixture.run)?.[key] || 0,setFixture: patch => {activeFixture={...activeFixture,...patch};}}));
   }
-  if (!process.env.BROWSER_CUPERTINO_ONLY && !process.env.BROWSER_LUMINOUS_ONLY && !process.env.BROWSER_REPORT_GATES_ONLY) {
+  if (!workspaceOnly && !process.env.BROWSER_CUPERTINO_ONLY && !process.env.BROWSER_LUMINOUS_ONLY && !process.env.BROWSER_REPORT_GATES_ONLY) {
     await clearFixturePage(cdp);
     activeFixture = {backend: BACKEND_PROFILES.official.id, nodes: 8, aurora: true, luminousReference: true, workspaceMetrics: true, reports: true, ui: true, docs: true, run: "cupertino-dense", auroraHistoryPoints: 13, auroraQuotaFractions: [null, 0.78, 0.98]};
     savedUiSettings = {defaultAppearance: "cupertino-dense", showHomeOverview: true, showCostSummary: true};
@@ -2246,6 +2248,23 @@ try {
     activeFixture = {backend: BACKEND_PROFILES.official.id, nodes: 1, aurora: true, crystal: true, luminousReference: true, workspaceMetrics: true, reports: true, ui: true, docs: true, run: "crystal", auroraHistoryPoints: 9, auroraQuotaFractions: [0.6]};
     savedUiSettings = {defaultAppearance: "crystal-light", showHomeOverview: true, showCostSummary: true};
     results.push(await checkCrystal({cdp, origin: `http://127.0.0.1:${address.port}`, waitUntil, failGate, setFixture: patch => {activeFixture = {...activeFixture, ...patch};}}));
+  }
+  if (workspaceOnly || (!denseOnly && !process.env.BROWSER_AURORA_ONLY && !process.env.BROWSER_CUPERTINO_ONLY && !process.env.BROWSER_LUMINOUS_ONLY && !process.env.BROWSER_REPORT_GATES_ONLY)) {
+    for (const mobile of [false, true]) {
+      await clearFixturePage(cdp);
+      const run = "workspace-" + mobile;
+      activeFixture = { backend: BACKEND_PROFILES.official.id, nodes: 60, ui: true, docs: true, aurora: true, crystal: true, luminousReference: true, workspaceMetrics: true, reports: true, run,
+        crystalControls: true, ipCapabilityExpanded: false,
+        homeDiagnostics: { "node-0": { "ip-quality": { "4": { at: new Date().toISOString(), state: "ok", providers: { IPinfo: { company: "isp" } } } } } },
+      };
+      savedUiSettings = { defaultAppearance: mobile ? "crystal-dark" : "crystal-light", showHomeOverview: true };
+      const count = () => ({
+        routes: requestCounts.get(run)?.["home-routes"] || 0,
+        speeds: requestCounts.get(run)?.["home-speeds"] || 0,
+        ping: rpcRequests(run, "public:queryMetrics").filter(({params}) => params.metric_keys?.includes("ping.latency_ms") && params.entity_ids?.length > 1).length,
+      });
+      results.push(await checkWorkspace({cdp, origin: `http://127.0.0.1:${address.port}`, waitUntil, failGate, count, captureScreenshot, mobile}));
+    }
   }
   console.log(JSON.stringify(results, null, 2));
 } finally {

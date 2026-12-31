@@ -1,3 +1,4 @@
+import { HomeLink } from "@/components/shell/HomeLink";
 import { usesCupertinoLayout } from "@/utils/themeSettings";
 import {
   lazy,
@@ -84,9 +85,9 @@ export function Instance() {
       });
     else {
       startTransition(() => setChartType(view));
-      if (view === "network" || view === "performance")
+      if (view === "network" || view === "performance" || (cupertino && view !== "load"))
         navigate(`/instance/${uuid}?focus=${view}`, { replace: true });
-      else if (focus === "network" || focus === "performance")
+      else if (focus === "network" || focus === "performance" || (cupertino && focus))
         navigate(`/instance/${uuid}`, { replace: true });
     }
   };
@@ -615,10 +616,10 @@ export function Instance() {
             <LuminousInstanceHeading uuid={uuid} view={chartType} />
           </Suspense>
         ) : (
-          <Link to="/" className="instance-page-back">
+          <HomeLink className="instance-page-back">
             <ChevronLeft size={14} />
             返回
-          </Link>
+          </HomeLink>
         )}
         <div className="instance-topbar-actions">
           <Link

@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import { getDisplayRegionCode } from "@/utils/geo";
 import { useQuery } from "@tanstack/react-query";
@@ -810,7 +811,7 @@ function NodeSelectionPanel({
   );
 }
 
-export function NodeGrid() {
+export function NodeGrid({ search, alerts }: { search: string; alerts: HTMLElement | null }) {
   const nodes = useHomeNodeSummaries();
   const allMeta = useAllNodeMeta();
   const { data: me } = useAuth();
@@ -820,7 +821,8 @@ export function NodeGrid() {
   const nativeHome = appearance === "luminous" || usesCupertinoLayout(appearance);
 
   const HomeWorkspace = usesCupertinoLayout(appearance) ? CupertinoHome : LuminousHome;
-  const [workspaceParams, setWorkspaceParams] = useSearchParams();
+  const [, setWorkspaceParams] = useSearchParams();
+  const workspaceParams = new URLSearchParams(search);
   const workspaceRegion = workspaceParams.get("region") ?? "";
   const favoriteUuids = useLuminousFavorites(nativeHome);
   const [workspaceGroup, setWorkspaceGroup] = useState("");
@@ -1442,7 +1444,7 @@ export function NodeGrid() {
     const uuids = uuidsKey ? uuidsKey.split(UUID_KEY_SEPARATOR) : [];
     const DenseCard = isCrystalAppearance(appearance) ? CrystalNodeCard : CupertinoDenseCard;
     return uuids.map((uuid) => (
-      <div key={uuid} className="home-node-card-slot min-w-0">
+      <div key={uuid} data-home-node={uuid} className="home-node-card-slot min-w-0">
         {dense ? (
           <Suspense fallback={<Spinner />}><DenseCard uuid={uuid} compact={mode === "compact"} /></Suspense>
         ) : appearance === "aurora" ? <Suspense fallback={<Spinner/>}><AuroraNodeCard uuid={uuid} mode={mode === "large" ? "large" : mode === "compact" ? "compact" : "standard"}/></Suspense> : usesCupertinoLayout(appearance) && mode === "standard" ? <Suspense fallback={<Spinner/>}><CupertinoNodeCard uuid={uuid}/></Suspense> : appearance === "luminous" && mode === "standard" ? <Suspense fallback={<Spinner/>}><LuminousNodeCard uuid={uuid}/></Suspense> : mode === "compact" ? <CompactNodeCard uuid={uuid} /> : <Suspense fallback={<Spinner/>}><NodeCard uuid={uuid} density={mode === "large" ? "expanded" : "standard"} /></Suspense>}
@@ -1542,9 +1544,11 @@ export function NodeGrid() {
     );
   }
 
+  const notifications = alerts && createPortal(<HomeOperationsQueue risks={operationRisks} expanded />, alerts);
   if (visibleNodes.length === 0) {
     return (
       <>
+        {notifications}
         {shouldRenderCostSummary && (
           <Suspense fallback={null}>
             <CostSummary
@@ -1582,6 +1586,7 @@ export function NodeGrid() {
 
   return (
     <div className="home-workspace" data-workspace-tools={workspaceTools}>
+      {notifications}
       {shouldRenderCostSummary && (
         <Suspense fallback={null}>
           <CostSummary
@@ -1618,7 +1623,7 @@ export function NodeGrid() {
             sortKey={workbenchSort}
             onSort={setWorkbenchSort}
             region={workspaceRegion}
-            onRegion={(region) => setWorkspaceParams((current) => { const next = new URLSearchParams(current); if (region) next.set("region", region); else next.delete("region"); return next; })}
+            onRegion={(region) => setWorkspaceParams(() => { const next = new URLSearchParams(search); if (region) next.set("region", region); else next.delete("region"); return next; })}
             group={workspaceGroup}
             onGroup={setWorkspaceGroup}
             nodes={workbenchNodes}
@@ -1633,8 +1638,8 @@ export function NodeGrid() {
             onToggleTools={() => setWorkspaceTools(v => !v)}
             status={workspaceStatus}
             onStatus={(value) => {
-              setWorkspaceParams(previous => {
-                const next = new URLSearchParams(previous);
+              setWorkspaceParams(() => {
+                const next = new URLSearchParams(search);
                 if (value === "all") next.delete("status"); else next.set("status", value);
                 return next;
               });

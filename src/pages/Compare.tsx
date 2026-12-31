@@ -1,3 +1,4 @@
+import { HomeLink } from "@/components/shell/HomeLink";
 import { matchesNodeSearch } from "@/utils/nodeSearch";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -1670,10 +1671,10 @@ export function Compare() {
   return (
     <div className="compare-page">
       <div className="compare-topbar">
-        <Link to="/" className="instance-page-back">
+        <HomeLink className="instance-page-back">
           <ChevronLeft size={14} />
           返回首页
-        </Link>
+        </HomeLink>
         <div className="compare-title-block">
           <h1>VPS 对比工作台</h1>
           <p>自由选择 VPS、指标和时间区间，比较趋势与区间压力。</p>

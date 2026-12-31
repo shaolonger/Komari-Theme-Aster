@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { HomeHref } from "./HomeLink";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
@@ -49,7 +50,8 @@ export default function CupertinoShell() {
   const instance = current != null,
     home =
       location.pathname === "/" &&
-      !location.search.includes("view=theme-manage");
+      !location.search.includes("view=theme-manage") &&
+      !location.search.includes("view=alerts");
   const params = new URLSearchParams(location.search),
     ping = params.get("focus") === "ping" || params.get("focus") === "network";
   const [open, setOpen] = useState(false);
@@ -91,13 +93,14 @@ export default function CupertinoShell() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [home]);
+  const homeHref = useContext(HomeHref);
   const instanceUrl = uuid ? `/instance/${encodeURIComponent(uuid)}` : "/";
   const links = [
     {
       label: "节点总览",
       icon: LayoutGrid,
-      to: "/",
-      active: home && !params.get("status") && !params.get("region"),
+      to: homeHref,
+      active: home && !params.get("view") && !params.get("status") && !params.get("region"),
     },
     {
       label: "服务器",
@@ -122,8 +125,8 @@ export default function CupertinoShell() {
     {
       label: "告警通知",
       icon: Bell,
-      to: "/?status=attention",
-      active: params.get("status") === "attention",
+      to: "/?view=alerts",
+      active: params.get("view") === "alerts",
     },
     {
       label:"性能天梯", icon:Trophy, to:"/performance", active:location.pathname === "/performance",
@@ -147,6 +150,9 @@ export default function CupertinoShell() {
         <Link
           key={label}
           to={to}
+          reloadDocument={to === "/admin"}
+          target={to === "/admin" ? "_blank" : undefined}
+          rel={to === "/admin" ? "noopener noreferrer" : undefined}
           onClick={() => setOpen(false)}
           aria-current={active ? "page" : undefined}
         >
@@ -179,7 +185,7 @@ export default function CupertinoShell() {
       )}
       {!dense && (
         <aside className="cupertino-sidebar" data-open={open}>
-          <Link to="/" className="cupertino-brand">
+          <Link to={homeHref} className="cupertino-brand">
             <span aria-hidden="true">K</span>
             <span>
               <strong>KOMARI</strong>
@@ -257,7 +263,7 @@ export default function CupertinoShell() {
         )}
         <div className="cupertino-header-actions">
           <Link
-            to="/?status=attention"
+            to="/?view=alerts"
             aria-label="查看关注节点"
             className="cupertino-notifications"
           >
@@ -279,7 +285,7 @@ function AccountMenu({ loggedIn }: { loggedIn: boolean }) {
       {loggedIn ? (
         <Link to="/?view=theme-manage">Aster 工作室</Link>
       ) : (
-        <a href="/admin">后台登录</a>
+        <a href="/admin" target="_blank" rel="noopener noreferrer">后台登录</a>
       )}
       <button
         onClick={() =>

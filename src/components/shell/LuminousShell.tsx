@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { HomeHref, HomeLink } from "@/components/shell/HomeLink";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -92,13 +93,13 @@ export default function LuminousShell() {
         <i />
       </div>
       <aside className="luminous-sidebar">
-        <Link to="/" className="luminous-brand">
+        <HomeLink className="luminous-brand">
           <BrandMark instance={instance} />
           <span>
             <strong>KOMARI</strong>
             <small>{instance ? "Server Monitor" : "Cloud Monitor"}</small>
           </span>
-        </Link>
+        </HomeLink>
         <Navigation />
         <div
           className="luminous-sidebar-art"
@@ -163,7 +164,7 @@ function Masthead({
       <div className="luminous-masthead-actions">
         <Link
           className="luminous-masthead-icon"
-          to="/?status=attention"
+          to="/?view=alerts"
           aria-label="查看关注节点"
         >
           <Bell size={19} />
@@ -272,11 +273,11 @@ function Navigation() {
     {
       label: pathname === "/" ? "节点总览" : "总览",
       icon: LayoutDashboard,
-      href: "/",
+      href: useContext(HomeHref),
       active:
         pathname === "/" &&
         !params.get("status") &&
-        params.get("view") !== "theme-manage",
+        !params.get("view"),
     },
     {
       label: "服务器",
@@ -312,8 +313,8 @@ function Navigation() {
     {
       label: "告警通知",
       icon: Bell,
-      href: "/?status=attention",
-      active: params.get("status") === "attention",
+      href: "/?view=alerts",
+      active: params.get("view") === "alerts",
     },
     {
       label: "数据统计",
@@ -349,6 +350,8 @@ function Navigation() {
             <Link
               key={label}
               to={href}
+              target={href === "/admin" ? "_blank" : undefined}
+              rel={href === "/admin" ? "noopener noreferrer" : undefined}
               aria-current={active ? "page" : undefined}
             >
               <Icon />
