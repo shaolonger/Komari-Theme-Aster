@@ -5,12 +5,14 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { HomeOrder } from "@/components/shell/HomeLink";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import { getDisplayRegionCode } from "@/utils/geo";
@@ -1461,6 +1463,8 @@ export function NodeGrid({ search, alerts }: { search: string; alerts: HTMLEleme
     const frozenUuidSet = new Set(frozenUuids);
     return [...frozenUuids, ...liveUuids.filter((uuid) => !frozenUuidSet.has(uuid))];
   }, [listInteractionActive, uuidsKey]);
+  const publishOrder = useContext(HomeOrder);
+  useLayoutEffect(() => { publishOrder?.(listUuids); }, [listUuids, publishOrder]);
   const compareHref = useMemo(
     () => buildHomeCompareUrl(selectedNodeUuids),
     [selectedNodeUuids],

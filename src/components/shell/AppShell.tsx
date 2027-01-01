@@ -5,7 +5,7 @@ import { FloatingControls } from "./FloatingControls";
 import { useSiteMetadata } from "@/hooks/useSiteMetadata";
 import { Activity, lazy, Suspense, useState } from "react";
 import { usePreferences } from "@/hooks/usePreferences";
-import { HomeHref } from "./HomeLink";
+import { createHomeOrder, HomeHref, HomeOrder } from "./HomeLink";
 import { Spinner } from "@/components/ui/Spinner";
 const Home = lazy(() => import("@/pages/Home"));
 const WorkspacePanel = lazy(() => import("./WorkspacePanel"));
@@ -27,6 +27,9 @@ export function AppShell() {
   const [covered, setCovered] = useState(false);
   const [alertHost, setAlertHost] = useState<HTMLElement | null>(null);
   const resident = homeSearch !== null || alerts;
+  const [visited, setVisited] = useState(false);
+  if (resident && !home && !visited) setVisited(true);
+  const [order] = useState(createHomeOrder);
   const fallback = <div className="flex min-h-[60vh] items-center justify-center"><Spinner /></div>;
   return (
     <div className="app-shell relative flex min-h-screen flex-col">
@@ -42,17 +45,19 @@ export function AppShell() {
             {resident && (
               <Activity mode={!home && covered && !alerts ? "hidden" : "visible"}>
                 <Suspense fallback={fallback}>
-                  <Home search={homeSearch ?? ""} alerts={alerts ? alertHost : null} />
+                  <HomeOrder.Provider value={order.publish}>
+                    <Home search={homeSearch ?? ""} alerts={alerts ? alertHost : null} />
+                  </HomeOrder.Provider>
                 </Suspense>
               </Activity>
             )}
-            {!home && (resident ? (
+            {visited ? (
               <Suspense fallback={null}>
-                <WorkspacePanel alerts={alerts} setAlertHost={setAlertHost} setCovered={setCovered}>
-                  {!alerts && <Outlet />}
+                <WorkspacePanel home={home} order={order} alerts={alerts} setAlertHost={setAlertHost} setCovered={setCovered}>
+                  {!home && !alerts && <Outlet />}
                 </WorkspacePanel>
               </Suspense>
-            ) : <Outlet />)}
+            ) : !home && <Outlet />}
           </div>
         </main>
       </HomeHref.Provider>

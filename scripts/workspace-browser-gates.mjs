@@ -1,6 +1,6 @@
 // Exercise real Link / POP transitions in a single document. A reload would
 // lose the saved DOM reference even if the replacement grid looked identical.
-export async function checkWorkspace({ cdp, origin, waitUntil, failGate, count, captureScreenshot, mobile }) {
+export async function checkWorkspace({ cdp, origin, waitUntil, failGate, count, captureScreenshot, mobile, scheme }) {
   const value = code => cdp.value(code);
   const wait = code => waitUntil(cdp, code, 10000);
   const click = selector => value('document.querySelector(' + JSON.stringify(selector) + ').click()');
@@ -20,7 +20,6 @@ export async function checkWorkspace({ cdp, origin, waitUntil, failGate, count, 
   await cdp.call("Storage.clearDataForOrigin", { origin, storageTypes: "local_storage" });
   await cdp.call("Page.navigate", {url: origin + '/?status=all'});
   await wait("document.querySelectorAll('.crystal-name').length===60");
-  const scheme = mobile ? "crystal-dark" : "crystal-light";
   await wait('document.documentElement.dataset.themeStyle==="' + scheme + '"');
   await wait("document.querySelector('.cupertino-home-search input') && document.body.scrollHeight>1800");
   await wait('document.querySelectorAll(".crystal-card .crystal-resources").length===60');
@@ -107,6 +106,67 @@ export async function checkWorkspace({ cdp, origin, waitUntil, failGate, count, 
       samples.push({ round:i+1, usedSize, nodes, jsEventListeners });
     }
   }
+  const minimize = async () => {
+    await click('[aria-label="最小化工作区"]');
+    await returned();
+    await exists(".workspace-dock .workspace-resume");
+  };
+  // Restore an individual node, then switch back to it from a different tool.
+  await value("originalCard.click()");
+  await exists(".workspace-panel .cupertino-instance");
+  const nodeTab = await value('document.querySelector(".workspace-strip [aria-current]").dataset.tab');
+  await click("#instance-view-ping");
+  await wait('document.querySelector("#instance-view-ping")?.ariaSelected==="true"');
+  await exists(".workspace-panel .instance-segmented.is-scrollable button");
+  const specificRange = ".workspace-panel .instance-segmented.is-scrollable button:nth-child(3)";
+  await click(specificRange);
+  await exists(specificRange + '[aria-pressed="true"]');
+  if (!mobile) {
+    const before = await value('document.querySelector(".workspace-panel").offsetWidth');
+    await value('document.querySelector(".workspace-grip").focus()');
+    await cdp.call("Input.dispatchKeyEvent",{type:"keyDown",key:"ArrowLeft",code:"ArrowLeft"});
+    await wait('document.querySelector(".workspace-panel").offsetWidth > ' + before);
+  }
+  await wait('document.querySelector(".workspace-content").scrollHeight > document.querySelector(".workspace-content").clientHeight + 75');
+  await value('document.querySelector(".workspace-content").scrollTop = 68');
+  await wait('document.querySelector(".workspace-content").scrollTop === 68');
+  await click(".workspace-list-toggle");
+  await click('.workspace-list [data-tab="' + nodeTab + '"] [aria-label="固定工作区"]');
+  await exists('.workspace-list [aria-pressed="true"]');
+  await cdp.call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape"});
+  await wait('!document.querySelector(".workspace-list") && !!document.querySelector(".workspace-panel")');
+  await minimize();
+  await click(".workspace-resume");
+  await exists(specificRange + '[aria-pressed="true"]');
+  await wait('document.querySelector(".workspace-content").scrollTop === 68');
+  await minimize();
+  await menu("/performance");
+  await exists(".workspace-panel .pf-board");
+  await click(".workspace-list-toggle");
+  await exists('.workspace-list [aria-label="取消固定"]');
+  failGate(await value('document.querySelector(".workspace-list").getBoundingClientRect().right <= innerWidth && document.querySelector(".workspace-bar").scrollWidth <= document.querySelector(".workspace-bar").clientWidth + 1'), "Workspace switcher overflow");
+  await shot(scheme + "-tabs");
+  await click('.workspace-list [data-tab="' + nodeTab + '"] button');
+  await exists(specificRange + '[aria-pressed="true"]');
+  failGate(await value('!document.querySelector(".pf-board") && location.search.includes("focus=ping")'), "Inactive view still mounted or wrong restored focus");
+  await minimize();
+  await menu("/?view=theme-manage");
+  await exists('.studio-visual-choice input[value="aurora"]');
+  await click('.studio-visual-choice input[value="aurora"]');
+  await exists('.aster-studio-state [data-dirty="true"]');
+  await click('[aria-label="关闭工作区"]');
+  await exists('.aster-studio-guard');
+  await click('.aster-studio-guard button');
+  await wait('!document.querySelector(".aster-studio-guard") && !!document.querySelector(".workspace-strip [data-tab=settings]")');
+  await click('[aria-label="最小化工作区"]');
+  await exists('.aster-studio-guard');
+  await click('.aster-studio-guard button:last-child');
+  await returned();
+  await click(".workspace-list-toggle");
+  await click(".workspace-list header button");
+  await wait('document.querySelectorAll(".workspace-list [data-tab]").length===1');
+  await click('.workspace-list [aria-label="关闭标签"]');
+  await wait('!document.querySelector(".workspace-dock")');
   const final = count();
   failGate(final.routes===initial.routes && final.speeds===initial.speeds && final.ping===initial.ping,
     'Dashboard batch repeated: ' + JSON.stringify({initial,final}));

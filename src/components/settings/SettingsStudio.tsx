@@ -1,3 +1,4 @@
+import { useWorkspaceState } from "@/components/shell/WorkspaceMemory";
 import { lazy, Suspense, createContext, useContext, useId, useState, useRef, useEffect, type ReactNode } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import './settings-studio.css';
@@ -21,7 +22,7 @@ function matchesSection(section: (typeof sections)[number], query: string) {
 const StudioContext = createContext({ active: 'appearance', query: '', navigate: (_section: string) => {} });
 
 export function SettingsStudio({ children, dirty }: { children: ReactNode; dirty: boolean }) {
-  const [active, setActive] = useState(() => {
+  const [active, setActive] = useWorkspaceState("active", () => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('section') === 'network' && params.get('panel') === 'agents') return 'agents';
     return sections.find(item => item.id === params.get('section'))?.id ?? 'appearance';

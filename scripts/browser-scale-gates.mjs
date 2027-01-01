@@ -2257,13 +2257,15 @@ try {
         crystalControls: true, ipCapabilityExpanded: false,
         homeDiagnostics: { "node-0": { "ip-quality": { "4": { at: new Date().toISOString(), state: "ok", providers: { IPinfo: { company: "isp" } } } } } },
       };
-      savedUiSettings = { defaultAppearance: mobile ? "crystal-dark" : "crystal-light", showHomeOverview: true };
+      const dark = process.env.WORKSPACE_REVERSE_THEMES === "1" ? !mobile : mobile;
+      const scheme = dark ? "crystal-dark" : "crystal-light";
+      savedUiSettings = { defaultAppearance: scheme, showHomeOverview: true };
       const count = () => ({
         routes: requestCounts.get(run)?.["home-routes"] || 0,
         speeds: requestCounts.get(run)?.["home-speeds"] || 0,
         ping: rpcRequests(run, "public:queryMetrics").filter(({params}) => params.metric_keys?.includes("ping.latency_ms") && params.entity_ids?.length > 1).length,
       });
-      results.push(await checkWorkspace({cdp, origin: `http://127.0.0.1:${address.port}`, waitUntil, failGate, count, captureScreenshot, mobile}));
+      results.push(await checkWorkspace({cdp, origin: `http://127.0.0.1:${address.port}`, waitUntil, failGate, count, captureScreenshot, mobile, scheme}));
     }
   }
   console.log(JSON.stringify(results, null, 2));

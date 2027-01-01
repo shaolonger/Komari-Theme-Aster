@@ -1,5 +1,5 @@
+import { useWorkspaceState } from "@/components/shell/WorkspaceMemory";
 import { HomeLink } from "@/components/shell/HomeLink";
-import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/useAuth";
@@ -37,7 +37,7 @@ export default function Ranking() {
     staleTime: 300000,
     retry: false,
   });
-  const [search, filter] = useState("");
+  const [search, filter] = useWorkspaceState("search", "");
   const needle = search.trim().toLowerCase();
   const nodes = overview.data?.nodes;
   const options = meta.filter((n) => nodes?.[n.uuid]);
